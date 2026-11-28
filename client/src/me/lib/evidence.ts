@@ -54,6 +54,10 @@ async function upload(item: QueuedPhoto) {
   if (item.date) form.append('date', item.date);
   if (item.kind) form.append('kind', item.kind);
   if (item.note !== undefined) form.append('note', item.note);
+  if (!item.editId) {
+    form.append('placed', item.chosen ? 'chosen' : 'auto');
+    if (item.replace) form.append('replace', '1');
+  }
   const config = { timeout: UPLOAD_TIMEOUT };
   const res = item.editId
     ? await meApi.patch<Evidence>(`/me/evidence/${item.editId}`, form, config)
@@ -118,7 +122,14 @@ export function flushQueue(owner: string): Promise<Evidence[]> {
             if (status && status >= 500) requestFailed();
             return;
           }
-          await patchQueued(item.id, { draft: false, error: err.response?.data?.message || 'ສົ່ງບໍ່ສຳເລັດ' });
+          // Kept back as far apart from the photo already in its slot: the
+          // slot the server found for it, for the employee to look at.
+          const slot = err.response?.data?.slot as { date?: string; kind?: Kind } | undefined;
+          await patchQueued(item.id, {
+            draft: false,
+            error: err.response?.data?.message || 'ສົ່ງບໍ່ສຳເລັດ',
+            ...(slot?.date && slot.kind ? { date: slot.date, kind: slot.kind, replace: false } : {}),
+          });
         } finally {
           sending = null;
           queueChanged();

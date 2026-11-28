@@ -24,7 +24,7 @@ import { signOut, type MeUser } from '../api';
 import { flushQueue, getToday, hold, isDue, isMine, listEvidence, release, sendingId, type Evidence, type Kind } from '../lib/evidence';
 import { enqueue, newPhotoId, onQueueChanged, patchQueued, queuedPhotos, removeQueued, requestBackgroundSend, type QueuedPhoto } from '../lib/queue';
 import { connection as connectionNow, useConnection } from '../lib/connection';
-import { keepToday, keptToday, nextKind, save, shiftNow, withSent } from '../lib/shift';
+import { keepToday, keptToday, nextKind, save, shiftDayOf, shiftNow, withSent } from '../lib/shift';
 import type { PreparedPhoto } from '../lib/image';
 import { autoSaveEnabled, setAutoSave } from '../lib/device';
 import { KIND_LABEL } from '../lib/dates';
@@ -42,6 +42,9 @@ interface Target {
   date?: string;
   kind?: Kind;
   editId?: string;
+  // The employee named the day and in/out (adding a photo for it): kept as
+  // they are. Otherwise the photo's own time decides.
+  chosen?: boolean;
 }
 
 // How long a photo of the shift in progress waits on the review sheet before
@@ -177,7 +180,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
   };
 
   // On the phone first, then on screen: from here on it can't be lost.
-  const startReview = (photo: PreparedPhoto, place: { date: string; kind: Kind; editId?: string }, own: boolean) => {
+  const startReview = (photo: PreparedPhoto, place: { date: string; kind: Kind; editId?: string; chosen?: boolean }, own: boolean) => {
     const id = newPhotoId();
     // A photo of the shift in progress goes by itself; one that would take the
     // place of another, might be the same one again, or was picked from the
@@ -196,6 +199,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
       photo: photo.photo,
       thumb: photo.thumb,
       editId: place.editId,
+      ...(place.chosen ? { chosen: true } : {}),
       ...(unplaced ? {} : { date: place.date, kind: place.kind }),
       ...(autoSend ? { sendAfter: Date.now() + AUTO_SEND_MS } : {}),
     }).then(requestBackgroundSend);
@@ -249,11 +253,12 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
   const picker = usePhotoPicker(
     (photo) => {
       const t = target.current;
-      // A picked photo with no shift named: the day it was taken (never later
-      // than the current shift).
-      const takenDay = dayjs(photo.takenAt).format('YYYY-MM-DD');
+      // A picked photo with no shift named: the shift-day it was taken on
+      // (never later than the current one), in or out by its time.
+      const takenDay = shiftDayOf(now, photo.takenAt);
       const date = t.date ?? (takenDay < currentDay ? takenDay : currentDay);
-      startReview(photo, { date, kind: t.kind ?? (date === currentDay ? nextKind(now) : 'in'), editId: t.editId }, false);
+      const kind = t.chosen && t.kind ? t.kind : date === currentDay ? nextKind(now, photo.takenAt) : t.kind ?? 'in';
+      startReview(photo, { date, kind, editId: t.editId, chosen: t.chosen }, false);
     },
     (message) => void notify(message, 'danger')
   );
@@ -273,6 +278,12 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
   // A photo left unsent, or one the server turned down: looked at again.
   const openQueued = (item: QueuedPhoto) => {
     hold(item.id);
+    // One kept back as far from the photo already in its slot: the sheet
+    // shows that photo is there (and that sending replaces it).
+    if (item.error) {
+      void refreshToday();
+      void refreshHistory();
+    }
     setReview({
       id: item.id,
       photo: item.photo,
@@ -282,6 +293,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
       kind: item.kind ?? nextKind(now),
       note: item.note,
       editId: item.editId,
+      chosen: item.chosen,
       autoSend: false,
       unplaced: !item.date && !item.kind && !item.error,
     });
@@ -426,7 +438,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
             online={connection === 'online'}
             currentDay={now?.date ?? null}
             onOpen={setDetail}
-            onAdd={(date, kind) => chooseSource({ date, kind }, `ເພີ່ມຮູບ${KIND_LABEL[kind]}`)}
+            onAdd={(date, kind) => chooseSource({ date, kind, chosen: true }, `ເພີ່ມຮູບ${KIND_LABEL[kind]}`)}
             onBackdate={() => chooseSource({}, 'ອັບໂຫຼດຍ້ອນຫຼັງ — ເລືອກວັນໄດ້ໃນໜ້າຕໍ່ໄປ')}
             onRefresh={async () => {
               await Promise.all([refreshToday(), refreshHistory(), deliver()]);
@@ -458,7 +470,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
           endReview(r);
           void throwAway(r.id);
           if (r.editId) chooseSource({ date: r.date, kind: r.kind, editId: r.editId }, 'ປ່ຽນຮູບ');
-          else if (tab === 'history') chooseSource({ date: r.date, kind: r.kind }, `ເພີ່ມຮູບ${KIND_LABEL[r.kind]}`);
+          else if (tab === 'history') chooseSource({ date: r.date, kind: r.kind, chosen: true }, `ເພີ່ມຮູບ${KIND_LABEL[r.kind]}`);
         }}
         onClose={askBeforeClosing}
       />

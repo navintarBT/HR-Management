@@ -130,10 +130,12 @@ export const CameraView: React.FC<Props> = ({ active, now, loading, currentDay, 
     setCapturing(true);
     try {
       const photo = await captureFrame(video.current);
+      // In or out by the moment it was taken (lib/shift.ts nextKind).
+      const taken = nextKind(now, photo.takenAt);
       // A copy on the phone straight away (an iPhone gets a button on the
       // review sheet instead — it can't save without one more tap).
-      if (autoSaveEnabled() && !isIOS()) void saveToDevice(photo.photo, photoFileName(employeeCode, currentDay, kind));
-      onCaptured(photo, kind);
+      if (autoSaveEnabled() && !isIOS()) void saveToDevice(photo.photo, photoFileName(employeeCode, currentDay, taken));
+      onCaptured(photo, taken);
     } finally {
       setCapturing(false);
     }

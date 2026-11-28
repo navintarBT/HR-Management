@@ -141,6 +141,11 @@ async function sendWaiting() {
       if (item.date) form.append('date', item.date);
       if (item.kind) form.append('kind', item.kind);
       if (item.note !== undefined) form.append('note', item.note);
+      // As lib/evidence.ts upload: the server places it unless the employee chose.
+      if (!item.editId) {
+        form.append('placed', item.chosen ? 'chosen' : 'auto');
+        if (item.replace) form.append('replace', '1');
+      }
       const res = await fetch(`${session.api}/me/evidence${item.editId ? `/${item.editId}` : ''}`, {
         method: item.editId ? 'PATCH' : 'POST',
         headers: { Authorization: `Bearer ${session.token}` },
@@ -150,7 +155,8 @@ async function sendWaiting() {
       else if (tryAgainLater(res.status)) throw new Error(`server ${res.status}`);
       else {
         const body = await res.json().catch(() => ({}));
-        await ask(db, 'queue', 'readwrite', (s) => s.put({ ...item, draft: false, error: body.message || 'ສົ່ງບໍ່ສຳເລັດ' }));
+        const slot = body.slot && body.slot.date && body.slot.kind ? { date: body.slot.date, kind: body.slot.kind, replace: false } : {};
+        await ask(db, 'queue', 'readwrite', (s) => s.put({ ...item, ...slot, draft: false, error: body.message || 'ສົ່ງບໍ່ສຳເລັດ' }));
       }
     }
   } finally {

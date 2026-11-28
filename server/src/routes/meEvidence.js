@@ -74,6 +74,45 @@ async function storePhoto(employeeId, { photo, thumb, hash }, slot) {
 
 const clientIdOf = (req) => (typeof req.body.clientId === 'string' && req.body.clientId ? req.body.clientId.slice(0, 64) : undefined);
 
+// A photo further than this from the one already in its slot is another
+// shift's, not the same one taken again: it never takes that one's place
+// unless the employee said so.
+const REPLACE_WITHIN_MS = 3 * 3600e3;
+// A second photo this soon after the in is the in taken again.
+const RETAKE_MS = 30 * 60e3;
+const KIND_TEXT = { in: 'ເຂົ້າວຽກ', out: 'ອອກວຽກ' };
+const DAY_MS = 24 * 3600e3;
+const daysApart = (a, b) => Math.abs(new Date(`${a}T00:00:00`) - new Date(`${b}T00:00:00`)) / DAY_MS;
+const timeOf = (row) => (row ? new Date(row.takenAt ?? row.uploadedAt).getTime() : null);
+
+// In or out, from when the photo was taken — never from which photo came
+// first, so one forgotten in doesn't turn every photo after it around.
+// With a shift that day: before its middle is the in (unless the in is there
+// already and this comes well after it: leaving early), after it the out.
+// With none (a DJ, a day off): the earlier of the day's photos is the in.
+// The phone works it out the same way (client/src/me/lib/shift.ts nextKind).
+function kindByTime(expected, date, at, rows) {
+  const t = at.getTime();
+  const tin = timeOf(rows.find((r) => r.kind === 'in'));
+  const tout = timeOf(rows.find((r) => r.kind === 'out'));
+  if (expected) {
+    const start = new Date(`${date}T00:00:00`);
+    start.setHours(expected.startHour, expected.startMinute, 0, 0);
+    const end = new Date(`${date}T00:00:00`);
+    end.setHours(expected.endHour, expected.endMinute, 0, 0);
+    if (end <= start) end.setDate(end.getDate() + 1);
+    if (t >= (start.getTime() + end.getTime()) / 2) return 'out';
+    return tin !== null && t - tin > RETAKE_MS ? 'out' : 'in';
+  }
+  if (tin === null) return tout !== null && t >= tout ? 'out' : 'in';
+  if (t < tin) return 'in';
+  if (tout === null || t >= tout) return 'out';
+  return Math.abs(t - tout) < Math.abs(t - tin) ? 'out' : 'in';
+}
+
+const dayMonth = (date) => `${date.slice(8, 10)}/${date.slice(5, 7)}`;
+const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
+
 async function refuseWhenFull(res) {
   const storage = await storageState();
   if (!storage.full) return false;
@@ -129,12 +168,18 @@ router.get('/evidence', authenticate, async (req, res, next) => {
   }
 });
 
-// A new photo. Without a date it's for the shift-day the photo was taken on;
-// without a kind it fills the shift's first empty slot (in, then out). Sending
-// one for a slot that already has a photo replaces it — the old one is kept.
-// Any past shift can be uploaded for (ອັບໂຫຼດຍ້ອນຫຼັງ — flagged), not a future one.
+// A new photo. Which shift-day and in/out it is for comes from when it was
+// taken (resolveShiftDateKey, kindByTime) — whatever the phone guessed —
+// unless the employee chose them on the review sheet (`placed=chosen`). A
+// date the phone sent more than a day from that is kept as sent: a photo added
+// for a past day on purpose. Sending one for a slot that already has a photo
+// replaces it — the old one is kept — but not one taken more than
+// REPLACE_WITHIN_MS from it, unless the employee confirmed (`replace=1`): the
+// phone keeps that one back for them to look at. Any past shift can be
+// uploaded for (ອັບໂຫຼດຍ້ອນຫຼັງ — flagged), not a future one.
 router.post('/evidence', authenticate, withUpload, async (req, res, next) => {
   let stored = null;
+  let moved = null;
   try {
     const employeeId = ownEmployeeId(req, res);
     if (!employeeId) return;
@@ -144,24 +189,47 @@ router.post('/evidence', authenticate, withUpload, async (req, res, next) => {
     const sentAt = req.body.takenAt ? new Date(req.body.takenAt) : null;
     const takenAt = sentAt && !Number.isNaN(sentAt.getTime()) && sentAt <= new Date(now.getTime() + 5 * 60000) ? sentAt : now;
     const currentDay = await resolveShiftDateKey(employeeId, now);
-    const date = isDateKey(req.body.date) ? req.body.date : await resolveShiftDateKey(employeeId, takenAt);
+    // Apps from before 29/11/2026 say neither: they get the day and in/out
+    // checked too, but replace as they always did.
+    const placed = req.body.placed === 'chosen' || req.body.placed === 'auto' ? req.body.placed : null;
+    const chosen = placed === 'chosen';
+    const sentDate = isDateKey(req.body.date) ? req.body.date : null;
+    const wanted = req.body.kind === 'in' || req.body.kind === 'out' ? req.body.kind : null;
+    const dayByTime = await resolveShiftDateKey(employeeId, takenAt);
+    let date = dayByTime;
+    if (sentDate && (chosen || daysApart(sentDate, dayByTime) > 1)) date = sentDate;
     if (date > currentDay) return res.status(400).json({ message: 'ອັບໂຫຼດລ່ວງໜ້າບໍ່ໄດ້' });
 
     const existing = await ScanEvidence.find({ employee: employeeId, date });
-    const wanted = req.body.kind === 'in' || req.body.kind === 'out' ? req.body.kind : null;
     const clientId = clientIdOf(req);
-    const again = await alreadySent(employeeId, clientId, incoming.hash, wanted ? existing.filter((r) => r.kind === wanted) : existing);
+    const again = await alreadySent(employeeId, clientId, incoming.hash, chosen && wanted ? existing.filter((r) => r.kind === wanted) : existing);
     if (again) return res.json(serializeEvidence(again));
     if (await refuseWhenFull(res)) return;
 
-    let kind = wanted;
-    if (!kind) {
-      if (!existing.some((r) => r.kind === 'in')) kind = 'in';
-      else if (!existing.some((r) => r.kind === 'out')) kind = 'out';
-      else return res.status(409).json({ message: 'ກະນີ້ມີຮູບເຂົ້າ ແລະ ອອກແລ້ວ — ເລືອກວ່າຈະແທນຮູບໃດ', needsKind: true });
+    let kind = chosen ? wanted : null;
+    let expected = null;
+    if (!kind && date === dayByTime) {
+      ({ expected } = await resolveShiftWindow(employeeId, date));
+      kind = kindByTime(expected, date, takenAt, existing);
     }
+    if (!kind) kind = wanted ?? (existing.some((r) => r.kind === 'in') ? 'out' : 'in');
 
-    const slot = existing.find((r) => r.kind === kind);
+    let slot = existing.find((r) => r.kind === kind);
+    // No shift, and the in there was taken well after this one with no out
+    // yet (photos sent out of order): that one is the out.
+    if (!chosen && date === dayByTime && !expected && kind === 'in' && slot && !existing.some((r) => r.kind === 'out') && timeOf(slot) - takenAt.getTime() > RETAKE_MS) {
+      slot.kind = 'out';
+      moved = await slot.save();
+      slot = null;
+    }
+    const sameAsPhone = sentDate === date && wanted === kind;
+    const confirmed = !placed || chosen || (req.body.replace === '1' && sameAsPhone);
+    if (slot && !confirmed && Math.abs(takenAt.getTime() - timeOf(slot)) > REPLACE_WITHIN_MS) {
+      return res.status(409).json({
+        message: `ກະ ${dayMonth(date)} ມີຮູບ${KIND_TEXT[kind]}ແລ້ວ (ຖ່າຍ ${clock(timeOf(slot))}), ຮູບນີ້ຖ່າຍ ${clock(takenAt.getTime())} — ຫ່າງກັນເກີນ 3 ຊົ່ວໂມງ: ກົດ "ແກ້ໄຂ" ເພື່ອກວດວັນ ແລະ ເຂົ້າ/ອອກ ກ່ອນສົ່ງ`,
+        slot: { date, kind },
+      });
+    }
     stored = await storePhoto(employeeId, incoming, slot);
     const fields = {
       photo: stored.doc._id,
@@ -183,6 +251,7 @@ router.post('/evidence', authenticate, withUpload, async (req, res, next) => {
     res.status(slot ? 200 : 201).json(serializeEvidence(row));
   } catch (err) {
     if (stored?.doc) await EvidencePhoto.deleteOne({ _id: stored.doc._id }).catch(() => undefined);
+    if (moved) await ScanEvidence.updateOne({ _id: moved._id, kind: 'out' }, { $set: { kind: 'in' } }).catch(() => undefined);
     // The same slot filled a moment ago by another request — the phone tries
     // again by itself and finds it there (or replaces it, if it's another photo).
     if (err?.code === 11000) return res.status(503).json({ message: 'ລອງໃໝ່ອີກຄັ້ງ' });

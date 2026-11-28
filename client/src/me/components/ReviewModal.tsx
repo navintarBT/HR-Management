@@ -33,6 +33,9 @@ export interface ReviewPhoto {
   note?: string;
   // Replacing a photo that's already been sent.
   editId?: string;
+  // The day and in/out were named by the employee (adding a photo for that
+  // day), not worked out from the time.
+  chosen?: boolean;
   // Goes by itself unless stopped: a photo of the shift in progress.
   autoSend: boolean;
   // Nothing is known about the shift (first time opened without internet):
@@ -44,6 +47,10 @@ export interface SendFields {
   date?: string;
   kind?: Kind;
   note?: string;
+  // The employee chose the day or in/out: the server keeps them.
+  chosen?: boolean;
+  // Sent by a tap with "this replaces the photo there" on screen.
+  replace?: boolean;
 }
 
 interface Props {
@@ -79,19 +86,24 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
   const [kind, setKind] = useState<Kind>(review.kind);
   const [note, setNote] = useState(review.note ?? '');
   const [noteOpen, setNoteOpen] = useState(!!review.note);
-  const [chosen, setChosen] = useState(false);
+  const [chosen, setChosen] = useState(!!review.chosen);
   const [left, setLeft] = useState<number | null>(review.autoSend ? AUTO_SEND_SECONDS : null);
 
-  const fields = (): SendFields => ({
+  const replaces = !review.editId && slotTaken(date, kind);
+  // `tapped`: by the employee, with the sheet in front of them — not the
+  // countdown or leaving the app.
+  const fields = (tapped: boolean): SendFields => ({
     ...(review.unplaced && !chosen ? {} : { date, kind }),
+    chosen: chosen || undefined,
+    replace: (tapped && replaces) || undefined,
     note: note.trim() || undefined,
   });
   // Once only: the button, the countdown and leaving the app can come together.
   const sent = useRef(false);
-  const send = () => {
+  const send = (tapped = false) => {
     if (sent.current) return;
     sent.current = true;
-    onSend(review, fields());
+    onSend(review, fields(tapped));
   };
   const latest = useRef(send);
   latest.current = send;
@@ -124,7 +136,6 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
   };
 
   const backdated = date < maxDate;
-  const replaces = !review.editId && slotTaken(date, kind);
 
   return (
     <>
@@ -134,7 +145,7 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
             <IonButton
               onClick={() => {
                 setLeft(null);
-                onClose(review, fields());
+                onClose(review, fields(true));
               }}
               aria-label="ປິດ"
             >
@@ -223,7 +234,7 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
             <IonButton fill="outline" shape="round" className="h-12" onClick={() => onRetake(review)}>
               <IonIcon slot="start" icon={refreshOutline} /> ຖ່າຍໃໝ່
             </IonButton>
-            <IonButton shape="round" className="h-12 text-base font-semibold" onClick={send}>
+            <IonButton shape="round" className="h-12 text-base font-semibold" onClick={() => send(true)}>
               <IonIcon slot="start" icon={cloudUploadOutline} /> {review.unplaced && !chosen ? 'ສົ່ງຮູບ' : `ສົ່ງຮູບ${KIND_LABEL[kind]}`}
             </IonButton>
           </div>

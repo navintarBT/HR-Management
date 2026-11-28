@@ -111,6 +111,43 @@ export function shiftNow(kept: Kept | null, queued: QueuedPhoto[], now = dayjs()
   return { date, shift: kept.shift, night, in: slot('in'), out: slot('out'), storageFull: kept.storageFull };
 }
 
-// The next photo this shift needs: in first, then out (once both are in, a
-// new one replaces out — changeable on the review sheet).
-export const nextKind = (now: ShiftNow | null): Kind => (now?.in ? 'out' : 'in');
+// The shift-day a photo taken at `at` belongs to, if the days around it run
+// like this one (a picked photo's: the server checks it against its own).
+export function shiftDayOf(now: ShiftNow | null, at: dayjs.ConfigType): string {
+  const t = dayjs(at);
+  const night = !!now && !now.shift && now.night;
+  const yesterday = t.subtract(1, 'day').format('YYYY-MM-DD');
+  if (now && (overnight(now.shift) || night) && t.isBefore(over(yesterday, now.shift, night))) return yesterday;
+  return t.format('YYYY-MM-DD');
+}
+
+// A second photo this soon after the in is the in taken again (server: meEvidence RETAKE_MS).
+const RETAKE_MINUTES = 30;
+
+// In or out for a photo taken at `at` on this shift-day — from the time, not
+// from which photo came first, so one forgotten in doesn't turn the rest
+// around. With a shift: before its middle is the in (unless the in is there
+// already and this comes well after it: leaving early), after it the out.
+// Without one (a DJ): the earlier photo is the in. The server decides the
+// same way (server/src/routes/meEvidence.js kindByTime); changeable on the
+// review sheet.
+export function nextKind(now: ShiftNow | null, at: dayjs.ConfigType = undefined): Kind {
+  if (!now) return 'in';
+  const t = dayjs(at);
+  // A slot whose time isn't known counts as long ago.
+  const tin = now.in ? dayjs(now.in.takenAt ?? 0) : null;
+  const tout = now.out ? dayjs(now.out.takenAt ?? 0) : null;
+  if (now.shift) {
+    const [sh, sm] = now.shift.start.split(':').map(Number);
+    const [eh, em] = now.shift.end.split(':').map(Number);
+    const start = dayjs(now.date).hour(sh).minute(sm);
+    let end = dayjs(now.date).hour(eh).minute(em);
+    if (!end.isAfter(start)) end = end.add(1, 'day');
+    if (!t.isBefore(start.add(end.diff(start) / 2, 'millisecond'))) return 'out';
+    return tin && t.diff(tin, 'minute', true) > RETAKE_MINUTES ? 'out' : 'in';
+  }
+  if (!tin) return tout && !t.isBefore(tout) ? 'out' : 'in';
+  if (t.isBefore(tin)) return 'in';
+  if (!tout || !t.isBefore(tout)) return 'out';
+  return Math.abs(t.diff(tout)) < Math.abs(t.diff(tin)) ? 'out' : 'in';
+}

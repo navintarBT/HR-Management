@@ -13,6 +13,13 @@ export interface QueuedPhoto {
   kind?: 'in' | 'out';
   // Set when the photo replaces one already sent (PATCH instead of POST).
   editId?: string;
+  // The employee chose the date and in/out (on the review sheet, or by adding
+  // it for that day): the server keeps them. Otherwise it places the photo by
+  // its time itself.
+  chosen?: boolean;
+  // The employee saw it would take the place of the photo already there and
+  // sent it anyway (the server keeps back one far apart from it otherwise).
+  replace?: boolean;
   takenAt: string;
   note?: string;
   photo: Blob;
