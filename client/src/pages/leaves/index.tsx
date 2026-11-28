@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useModalForm, useSelect } from '@refinedev/antd';
 import { useGetIdentity, useDelete, useInvalidate, useNotification, useList } from '@refinedev/core';
 import { Table, Button, Modal, Form, DatePicker, Input, Select, Space, Typography, Tag, Tooltip, Popconfirm } from 'antd';
@@ -9,6 +9,7 @@ import { LeaveStatusTag } from '../../components/StatusTags';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
+import { DAYS_FORMAT, MONEY_FORMAT, periodLabelOf, useSummaryOutput, type SummaryColumn } from './summaryOutput';
 
 const { RangePicker } = DatePicker;
 
@@ -75,7 +76,8 @@ function useLeaveFilters() {
     return true;
   };
 
-  const toolbar = (
+  // `extra` (ສະຫຼຸບລາ's ພິມ / ສົ່ງອອກ) goes at the end of the row.
+  const renderToolbar = (extra?: ReactNode) => (
     <Space wrap>
       <Button icon={<LeftOutlined />} onClick={() => setMonthStart(monthStart.subtract(1, 'month'))} />
       <Button onClick={() => setMonthStart(dayjs().startOf('month'))}>ເດືອນນີ້</Button>
@@ -89,10 +91,11 @@ function useLeaveFilters() {
         onSearch={(v) => setSearch(v)}
         onChange={(e) => !e.target.value && setSearch('')}
       />
+      {extra}
     </Space>
   );
 
-  return { monthStart, monthKey, toolbar, matchesEmployee };
+  return { monthStart, monthKey, toolbar: renderToolbar(), renderToolbar, matchesEmployee, search: search.trim() };
 }
 
 // One row per employee — with someone sometimes filing 2-3 leaves in the same
@@ -101,7 +104,7 @@ function useLeaveFilters() {
 // their running annual balance (which isn't month-scoped — it never resets
 // just because the list above is filtered to one month).
 export const LeaveSummaryGrid: React.FC = () => {
-  const { monthStart, monthKey, toolbar, matchesEmployee } = useLeaveFilters();
+  const { monthStart, monthKey, renderToolbar, matchesEmployee, search } = useLeaveFilters();
 
   const { data: employeesData, isLoading: employeesLoading } = useList<Employee>({
     resource: 'employees',
@@ -161,13 +164,68 @@ export const LeaveSummaryGrid: React.FC = () => {
     () => allEmployees.filter(matchesEmployee).filter((emp) => !!monthSummaryByEmployee[emp._id]),
     [allEmployees, matchesEmployee, monthSummaryByEmployee]
   );
+  // Everyone who filed a leave this month, whatever the search — what ພິມ /
+  // ສົ່ງອອກ ທັງໝົດ and the chosen departments take.
+  const everyone = useMemo(() => allEmployees.filter((emp) => !!monthSummaryByEmployee[emp._id]), [allEmployees, monthSummaryByEmployee]);
+
+  // The table's figures for ພິມ / ສົ່ງອອກ: each as the page shows it, a
+  // number (that still adds up) in Excel.
+  const days = (n: number) => ({ text: `${n} ມື້`, cell: { value: n, numFmt: DAYS_FORMAT } });
+  const outputColumns: SummaryColumn[] = [
+    { header: 'ຈຳນວນຄັ້ງ', printWidth: 70, sheetWidth: 10, value: (emp) => { const n = monthSummaryByEmployee[emp._id]?.count ?? 0; return { text: String(n), cell: { value: n } }; } },
+    { header: 'ລວມມື້ທີ່ລາ', printWidth: 80, sheetWidth: 12, value: (emp) => days(monthSummaryByEmployee[emp._id]?.rawDays ?? 0) },
+    {
+      header: 'ລວມມື້ທີ່ຕ້ອງຕັດເງີນ x1',
+      printWidth: 110,
+      sheetWidth: 16,
+      value: (emp) => {
+        const x1 = monthSummaryByEmployee[emp._id]?.x1 ?? 0;
+        return { ...days(x1), bold: x1 > 0 };
+      },
+    },
+    { header: 'ລວມ ປ', printWidth: 70, sheetWidth: 10, value: (emp) => days(monthSummaryByEmployee[emp._id]?.x2 ?? 0) },
+    {
+      header: 'ລວມຈຳນວນເງິນທີ່ຕັດ',
+      printWidth: 110,
+      sheetWidth: 16,
+      value: (emp) => {
+        const money = monthSummaryByEmployee[emp._id]?.money ?? 0;
+        return { text: money > 0 ? money.toLocaleString() : '-', cell: { value: money, numFmt: MONEY_FORMAT }, bold: money > 0 };
+      },
+    },
+    { header: 'ວັນພັກປະຈຳປີ', printWidth: 85, sheetWidth: 12, value: (emp) => (emp.annualLeaveDays != null ? days(emp.annualLeaveDays) : { text: '-' }) },
+    { header: 'ລາໄປແລ້ວປີນີ້', printWidth: 85, sheetWidth: 12, value: (emp) => days(usedDaysByEmployee[emp._id] ?? 0) },
+    {
+      header: 'ຍັງເຫຼືອ',
+      printWidth: 75,
+      sheetWidth: 10,
+      value: (emp) => {
+        const total = emp.annualLeaveDays;
+        if (total == null) return { text: '-' };
+        const remaining = total - (usedDaysByEmployee[emp._id] ?? 0);
+        return { ...days(remaining), ...(remaining < 0 ? { color: '#CF1322' } : {}) };
+      },
+    },
+  ];
+  const output = useSummaryOutput({
+    prefix: 'leave-summary',
+    name: 'ສະຫຼຸບການລາ',
+    fileName: `leave-summary_${monthStart.startOf('month').format('YYYY-MM-DD')}_${monthStart.endOf('month').format('YYYY-MM-DD')}`,
+    periodLabel: periodLabelOf(monthStart.startOf('month'), monthStart.endOf('month')),
+    everyone,
+    shown: employees,
+    columns: outputColumns,
+    filterLabel: search ? `ຄົ້ນຫາ "${search}"` : undefined,
+    narrowed: !!search,
+  });
 
   const { ref: toolbarRef, stackTop, offsetHeader } = useTableStickyOffset();
 
   return (
     <div>
+      <div className={output.noPrintClass}>
       <div ref={toolbarRef} style={{ position: 'sticky', top: stackTop, zIndex: 9, background: 'var(--app-surface-bg)', paddingBottom: 16 }}>
-        {toolbar}
+        {renderToolbar(output.buttons)}
       </div>
 
       <Table
@@ -231,6 +289,8 @@ export const LeaveSummaryGrid: React.FC = () => {
           }}
         />
       </Table>
+      </div>
+      {output.printArea}
     </div>
   );
 };

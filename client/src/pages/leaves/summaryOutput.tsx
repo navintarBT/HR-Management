@@ -1,0 +1,356 @@
+import { Fragment, useState, type CSSProperties } from 'react';
+import { Button, Typography, message } from 'antd';
+import { DownloadOutlined, FileExcelOutlined, PrinterOutlined } from '@ant-design/icons';
+import dayjs, { type Dayjs } from 'dayjs';
+import type { Employee } from '../../types';
+import { downloadCsv, downloadXlsx, type SheetCell, type SheetSpec } from '../../utils/exportSheet';
+import {
+  PrintPickerModal,
+  groupByPosition,
+  groupBySection,
+  pickedScope,
+  positionHeading,
+  positionRows,
+  positionsNote,
+  sectionHeading,
+  usePrintJob,
+  type PrintSection,
+} from '../../components/PrintPicker';
+
+// ພິມ / ສົ່ງອອກ Excel / ສົ່ງອອກ CSV for the one-line-per-person summaries
+// (ສະຫຼຸບລາ, ສະຫຼຸບ OT), done the way ສະຫຼຸບເງິນເດືອນ does them (asked for
+// 2026-11-28). PrintPicker asks what to print or export: every department
+// (each on its own pages / under its own dividing row), chosen departments and
+// positions, or just what the page shows when it's narrowed by a search. The
+// print is a real <table> on A4 landscape, laid out like payroll's: ROMEO, the
+// title and the print time repeating on every page, people position by
+// position, the signature lines at the end. PDF = ພິມ, then "Save as PDF" in
+// the print dialog, the same as on payroll.
+
+const LAO_MONTHS = [
+  'ມັງກອນ', 'ກຸມພາ', 'ມີນາ', 'ເມສາ', 'ພຶດສະພາ', 'ມິຖຸນາ',
+  'ກໍລະກົດ', 'ສິງຫາ', 'ກັນຍາ', 'ຕຸລາ', 'ພະຈິກ', 'ທັນວາ',
+];
+
+// "ປະຈໍາເດືອນ ພະຈິກ 2026" for a whole month, otherwise the dates — as payroll's titles.
+export function periodLabelOf(from: Dayjs, to: Dayjs) {
+  const isFullMonth = from.isSame(from.startOf('month'), 'day') && to.isSame(from.endOf('month'), 'day');
+  if (isFullMonth) return `ປະຈໍາເດືອນ ${LAO_MONTHS[from.month()]} ${from.year()}`;
+  return `ປະຈໍາວັນທີ ${from.format('DD/MM/YYYY')} - ${to.format('DD/MM/YYYY')}`;
+}
+
+// Excel formats that keep a number a number (it still adds up) while it reads
+// like the page: "3 ມື້", money with thousands and a zero as "-".
+export const DAYS_FORMAT = 'General" ມື້"';
+export const MONEY_FORMAT = '#,##0;-#,##0;"-"';
+
+export type SummaryValue = {
+  // What prints (as the page shows it).
+  text: string;
+  // What goes into the export — without it, `text`.
+  cell?: SheetCell;
+  bold?: boolean;
+  color?: string; // #rrggbb
+};
+
+export type SummaryColumn = {
+  // A second line after "\n" prints smaller, under the first.
+  header: string;
+  printWidth: number; // px on the A4 page (shared out to fill its width)
+  sheetWidth: number; // Excel column width
+  value: (emp: Employee) => SummaryValue;
+};
+
+const PRINT_TH: CSSProperties = {
+  border: '1px solid #999',
+  padding: '3px 4px',
+  textAlign: 'center',
+  background: '#FBF3E0',
+  color: '#5C4315',
+  fontWeight: 600,
+  lineHeight: 1.25,
+};
+const PRINT_POSITION_ROW: CSSProperties = {
+  border: '1px solid #999',
+  padding: '3px 8px',
+  background: '#FBF3E0',
+  color: '#5C4315',
+  fontWeight: 700,
+  textAlign: 'left',
+};
+const PRINT_TD: CSSProperties = {
+  border: '1px solid #ccc',
+  padding: '3px 4px',
+  textAlign: 'center',
+  whiteSpace: 'nowrap',
+  overflow: 'hidden',
+};
+
+const fullName = (emp: Employee) => `${emp.firstName ?? ''} ${emp.lastName ?? ''}`.trim();
+
+export function useSummaryOutput({
+  prefix,
+  name,
+  fileName,
+  periodLabel,
+  everyone,
+  shown,
+  columns,
+  departmentFilter,
+  positionFilter,
+  filterLabel,
+  narrowed,
+}: {
+  // Class prefix for this page's print rules, e.g. 'leave-summary'.
+  prefix: string;
+  // ສະຫຼຸບການລາ — the titles and the sheet's name.
+  name: string;
+  // Without the extension, e.g. leave-summary_2026-11-01_2026-11-30.
+  fileName: string;
+  periodLabel: string;
+  // Every person with a line this period, whatever the page is filtered to —
+  // what ທັງໝົດ and the chosen departments are taken from.
+  everyone: Employee[];
+  // The lines on screen now.
+  shown: Employee[];
+  columns: SummaryColumn[];
+  departmentFilter?: string;
+  positionFilter?: string;
+  // The page's filters in words ("ພະແນກ ເສີບ ຄົ້ນຫາ "ສິດ""), for the title of
+  // what's shown; empty when it shows everyone.
+  filterLabel?: string;
+  // Narrowed in a way the picker can't repeat (a code/name search): offer
+  // printing just what's shown.
+  narrowed?: boolean;
+}) {
+  const [printPickerOpen, setPrintPickerOpen] = useState(false);
+  const { job: printJob, print: printSections } = usePrintJob();
+  const [exportFormat, setExportFormat] = useState<'excel' | 'csv' | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  const titleOf = (scope: string) => `${name} — ${scope} ${periodLabel}`;
+  const shownTitle = titleOf(filterLabel || 'ພະນັກງານທັງໝົດ');
+  const printedAt = () => dayjs().format('DD/MM/YYYY HH:mm');
+  const currentLabel = narrowed ? filterLabel : undefined;
+
+  const exportSpec = (scope?: { sections: PrintSection[]; all: boolean }): SheetSpec => {
+    const rowCells = (emp: Employee, idx: number) => [
+      idx + 1,
+      emp.employeeCode || '-',
+      { value: fullName(emp), align: 'left' as const },
+      ...columns.map((c) => {
+        const v = c.value(emp);
+        return { ...(v.cell ?? { value: v.text }), ...(v.bold ? { bold: true } : {}), ...(v.color ? { color: v.color } : {}) };
+      }),
+    ];
+    return {
+      fileName,
+      sheetName: name,
+      title: scope ? titleOf(pickedScope(scope.sections, scope.all) || 'ພະນັກງານທັງໝົດ') : shownTitle,
+      printedAt: printedAt(),
+      frozenColumns: 3,
+      columns: [
+        { header: 'ລ/ດ', width: 5 },
+        { header: 'ລະຫັດ', width: 9 },
+        { header: 'ຊື່', width: 28 },
+        ...columns.map((c) => ({ header: c.header, width: c.sheetWidth })),
+      ],
+      rows: scope
+        ? groupBySection(scope.sections, everyone, (e) => e._id).flatMap(({ section, items }) => [
+            { section: sectionHeading(section, items.length) },
+            ...positionRows(items, (e) => e, rowCells),
+          ])
+        : positionRows(shown, (e) => e, rowCells),
+    };
+  };
+
+  const runExport = async (format: 'excel' | 'csv', spec: SheetSpec) => {
+    if (format === 'csv') {
+      downloadCsv(spec);
+      return;
+    }
+    setExporting(true);
+    try {
+      await downloadXlsx(spec);
+    } catch {
+      message.error('ສົ່ງອອກ Excel ບໍ່ສຳເລັດ');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  // What's on screen, or each department picked in ພິມ — each on new pages.
+  const printBlocks = printJob
+    ? printJob.map((section) => ({
+        key: section.key,
+        title: titleOf(`${section.departmentName}${positionsNote(section)}`),
+        rows: groupBySection([section], everyone, (e) => e._id)[0]?.items ?? [],
+      }))
+    : [{ key: 'shown', title: shownTitle, rows: shown }];
+  const totalColumns = 3 + columns.length;
+
+  const buttons = (
+    <>
+      <Button icon={<PrinterOutlined />} className={`${prefix}-print-button`} onClick={() => setPrintPickerOpen(true)}>
+        ພິມ
+      </Button>
+      <Button icon={<FileExcelOutlined />} className={`${prefix}-excel-button`} loading={exporting} onClick={() => setExportFormat('excel')}>
+        ສົ່ງອອກ Excel
+      </Button>
+      <Button icon={<DownloadOutlined />} className={`${prefix}-csv-button`} onClick={() => setExportFormat('csv')}>
+        ສົ່ງອອກ CSV
+      </Button>
+    </>
+  );
+
+  const printArea = (
+    <>
+      <style>{`
+        .${prefix}-print-only { display: none; }
+        .${prefix}-print-table { display: none; }
+        @media print {
+          @page { size: A4 landscape; margin: 5mm; }
+          .${prefix}-no-print { display: none !important; }
+          .${prefix}-print-only { display: flex !important; }
+          .${prefix}-print-table { display: table !important; }
+          /* Chrome/Edge drop background colors on print by default. */
+          .${prefix}-print-table, .${prefix}-print-table *, .${prefix}-print-only, .${prefix}-print-only * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+          body:has(.${prefix}-print-table) .ant-layout-header { display: none !important; }
+          body:has(.${prefix}-print-table) .ant-page-header-heading { display: none !important; }
+          /* This page keeps the side menu on screen; the print drops it and the
+             space held for it (as ການເຮັດແທນ does). */
+          body:has(.${prefix}-print-table) .ant-layout-has-sider > aside.ant-layout-sider,
+          body:has(.${prefix}-print-table) .ant-layout-has-sider > div:not(.ant-layout) { display: none !important; }
+          /* The ພິມ dialog may still be closing when the print starts. */
+          .ant-modal-root { display: none !important; }
+        }
+      `}</style>
+
+      {printBlocks.map((block, blockIndex) => {
+        let n = 0;
+        return (
+          <div key={block.key} className={`${prefix}-print-block`} style={blockIndex ? { breakBefore: 'page', pageBreakBefore: 'always' } : undefined}>
+            <table className={`${prefix}-print-table`} style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: 11 }}>
+              <colgroup>
+                <col style={{ width: 34 }} />
+                <col style={{ width: 64 }} />
+                <col style={{ width: 210 }} />
+                {columns.map((c) => (
+                  <col key={c.header} style={{ width: c.printWidth }} />
+                ))}
+              </colgroup>
+              <thead>
+                <tr>
+                  <th colSpan={totalColumns} style={{ border: '1px solid #999', borderBottom: '2px solid #A9761E', padding: '6px 10px', background: '#fff' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', fontSize: 11 }}>
+                      <div style={{ fontWeight: 700, letterSpacing: 1, minWidth: 90, textAlign: 'left' }}>ROMEO</div>
+                      <div style={{ flex: 1, textAlign: 'center', fontWeight: 600, fontSize: 13 }}>{block.title}</div>
+                      <div style={{ minWidth: 110, textAlign: 'right', color: '#8c8c8c', fontWeight: 400 }}>ພິມ: {printedAt()}</div>
+                    </div>
+                  </th>
+                </tr>
+                <tr>
+                  <th style={PRINT_TH}>ລ/ດ</th>
+                  <th style={PRINT_TH}>ລະຫັດ</th>
+                  <th style={PRINT_TH}>ຊື່</th>
+                  {columns.map((c) => {
+                    const [main, sub] = c.header.split('\n');
+                    return (
+                      <th key={c.header} style={PRINT_TH}>
+                        {main}
+                        {sub && <div style={{ fontSize: 9, fontWeight: 400, color: '#8c8c8c' }}>{sub}</div>}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {groupByPosition(block.rows, (e) => e).map((group) => (
+                  <Fragment key={group.key}>
+                    <tr className="print-position-row">
+                      <td colSpan={totalColumns} style={PRINT_POSITION_ROW}>
+                        {positionHeading(group.name, group.items.length)}
+                      </td>
+                    </tr>
+                    {group.items.map((emp) => {
+                      const idx = n++;
+                      return (
+                        <tr key={emp._id}>
+                          <td style={PRINT_TD}>{idx + 1}</td>
+                          <td style={PRINT_TD}>{emp.employeeCode || '-'}</td>
+                          <td style={{ ...PRINT_TD, textAlign: 'left' }}>{fullName(emp)}</td>
+                          {columns.map((c) => {
+                            const v = c.value(emp);
+                            return (
+                              <td key={c.header} style={{ ...PRINT_TD, ...(v.bold ? { fontWeight: 700 } : {}), ...(v.color ? { color: v.color } : {}) }}>
+                                {v.text}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+
+            <div className={`${prefix}-print-only`} style={{ justifyContent: 'space-between', marginTop: 64, padding: '0 24px' }}>
+              {['ຜູ້ຮັບຜິດຊອບ', 'ຜູ້ກວດສອບ', 'ຜູ້ກວດສອບ'].map((label, i) => (
+                <div key={i} style={{ textAlign: 'center', width: 220 }}>
+                  <div style={{ height: 48 }} />
+                  <div style={{ borderTop: '1px solid #000' }} />
+                  <Typography.Title level={4} style={{ marginTop: 4, marginBottom: 0 }}>
+                    {label}
+                  </Typography.Title>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+
+      <PrintPickerModal
+        open={!!exportFormat}
+        verb="ສົ່ງອອກ"
+        okText={exportFormat === 'csv' ? 'ສົ່ງອອກ CSV' : 'ສົ່ງອອກ Excel'}
+        allNote="ມີແຖວແບ່ງແຕ່ລະພະແນກ"
+        className="export-picker"
+        onCancel={() => setExportFormat(null)}
+        employees={everyone}
+        initialDepartment={departmentFilter}
+        initialPosition={positionFilter}
+        currentLabel={currentLabel}
+        onPrintCurrent={() => {
+          const format = exportFormat ?? 'excel';
+          setExportFormat(null);
+          runExport(format, exportSpec());
+        }}
+        onPrint={(sections, { all }) => {
+          const format = exportFormat ?? 'excel';
+          setExportFormat(null);
+          runExport(format, exportSpec({ sections, all }));
+        }}
+      />
+
+      <PrintPickerModal
+        open={printPickerOpen}
+        onCancel={() => setPrintPickerOpen(false)}
+        employees={everyone}
+        initialDepartment={departmentFilter}
+        initialPosition={positionFilter}
+        currentLabel={currentLabel}
+        onPrintCurrent={() => {
+          setPrintPickerOpen(false);
+          window.setTimeout(() => window.print(), 300);
+        }}
+        onPrint={(sections) => {
+          setPrintPickerOpen(false);
+          printSections(sections);
+        }}
+      />
+    </>
+  );
+
+  return { buttons, printArea, noPrintClass: `${prefix}-no-print` };
+}

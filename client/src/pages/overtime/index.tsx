@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useModalForm, useSelect } from '@refinedev/antd';
 import { useGetIdentity, useCreate, useDelete, useInvalidate, useList, useNotification } from '@refinedev/core';
 import { Table, Button, Modal, Form, Select, DatePicker, TimePicker, Input, Space, Typography, Segmented } from 'antd';
@@ -9,6 +9,7 @@ import { OvertimeStatusTag } from '../../components/StatusTags';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter as withTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
+import { periodLabelOf, useSummaryOutput, type SummaryColumn } from '../leaves/summaryOutput';
 
 const { RangePicker: TimeRangePicker } = TimePicker;
 const { RangePicker: DateRangePicker } = DatePicker;
@@ -55,7 +56,7 @@ function useOvertimeFilters() {
   const [departmentFilter, setDepartmentFilter] = useState<string>();
   const [positionFilter, setPositionFilter] = useState<string>();
 
-  const { selectProps: departmentSelect } = useSelect<Department>({
+  const { selectProps: departmentSelect, query: departmentQuery } = useSelect<Department>({
     resource: 'departments',
     optionLabel: 'name',
     optionValue: '_id',
@@ -88,7 +89,8 @@ function useOvertimeFilters() {
     return true;
   };
 
-  const toolbar = (
+  // `extra` (ສະຫຼຸບ OT's ພິມ / ສົ່ງອອກ) goes at the end of the filters' row.
+  const renderToolbar = (extra?: ReactNode) => (
     <Space direction="vertical" style={{ width: '100%' }}>
       <Space wrap>
         <Button icon={<LeftOutlined />} onClick={() => goToMonth(range[0].subtract(1, 'month'))} />
@@ -128,11 +130,32 @@ function useOvertimeFilters() {
           value={positionFilter}
           onChange={(v: any) => setPositionFilter(v)}
         />
+        {extra}
       </Space>
     </Space>
   );
 
-  return { range, toolbar, matchesEmployee };
+  // The filters in words, for a print's title.
+  const departmentName = departmentQuery?.data?.data?.find((d) => d._id === departmentFilter)?.name;
+  const positionName = allPositions.find((p) => p._id === positionFilter)?.name;
+  const filterLabel = [
+    departmentName && `ພະແນກ ${departmentName}`,
+    positionName && `ຕຳແໜ່ງ ${positionName}`,
+    search.trim() && `ຄົ້ນຫາ "${search.trim()}"`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return {
+    range,
+    toolbar: renderToolbar(),
+    renderToolbar,
+    matchesEmployee,
+    departmentFilter,
+    positionFilter,
+    search: search.trim(),
+    filterLabel,
+  };
 }
 
 // One row per employee — with 200+ people and possibly several OT entries
@@ -140,7 +163,7 @@ function useOvertimeFilters() {
 // scan for "who's racking up OT hours". This rolls each employee's entries
 // for the selected range into one line instead.
 export const OvertimeSummaryGrid: React.FC = () => {
-  const { range, toolbar, matchesEmployee } = useOvertimeFilters();
+  const { range, renderToolbar, matchesEmployee, departmentFilter, positionFilter, search, filterLabel } = useOvertimeFilters();
   const rangeStartKey = range[0].format('YYYY-MM-DD');
   const rangeEndKey = range[1].format('YYYY-MM-DD');
 
@@ -181,13 +204,53 @@ export const OvertimeSummaryGrid: React.FC = () => {
     () => allEmployees.filter(matchesEmployee).filter((emp) => !!summaryByEmployee[emp._id]),
     [allEmployees, matchesEmployee, summaryByEmployee]
   );
+  // Everyone with OT this range, whatever the filters — what ພິມ / ສົ່ງອອກ
+  // ທັງໝົດ and the chosen departments take.
+  const everyone = useMemo(() => allEmployees.filter((emp) => !!summaryByEmployee[emp._id]), [allEmployees, summaryByEmployee]);
+
+  // ພິມ / ສົ່ງອອກ: the table's two figures, the OT total as the one merged
+  // "X ມື້ Y ຊົ່ວໂມງ" the page shows (not split back into hours and days).
+  const outputColumns: SummaryColumn[] = [
+    {
+      header: 'ຈຳນວນຄັ້ງ (ອະນຸມັດແລ້ວ)',
+      printWidth: 140,
+      sheetWidth: 14,
+      value: (emp) => {
+        const n = summaryByEmployee[emp._id]?.approvedCount ?? 0;
+        return { text: String(n), cell: { value: n } };
+      },
+    },
+    {
+      header: 'ລວມ OT\nຄົບ 24 ຊົ່ວໂມງ = 1 ມື້',
+      printWidth: 220,
+      sheetWidth: 28,
+      value: (emp) => {
+        const hours = summaryByEmployee[emp._id]?.approvedHours ?? 0;
+        return { text: hours > 0 ? formatOtTotal(hours) : '-', bold: hours > 0 };
+      },
+    },
+  ];
+  const output = useSummaryOutput({
+    prefix: 'ot-summary',
+    name: 'ສະຫຼຸບ OT',
+    fileName: `ot-summary_${rangeStartKey}_${rangeEndKey}`,
+    periodLabel: periodLabelOf(range[0], range[1]),
+    everyone,
+    shown: employees,
+    columns: outputColumns,
+    departmentFilter,
+    positionFilter,
+    filterLabel,
+    narrowed: !!search,
+  });
 
   const { ref: toolbarRef, stackTop, offsetHeader } = useTableStickyOffset();
 
   return (
     <div>
+      <div className={output.noPrintClass}>
       <div ref={toolbarRef} style={{ position: 'sticky', top: stackTop, zIndex: 9, background: 'var(--app-surface-bg)', paddingBottom: 16 }}>
-        {toolbar}
+        {renderToolbar(output.buttons)}
       </div>
 
       <Table
@@ -233,6 +296,8 @@ export const OvertimeSummaryGrid: React.FC = () => {
           }}
         />
       </Table>
+      </div>
+      {output.printArea}
     </div>
   );
 };
