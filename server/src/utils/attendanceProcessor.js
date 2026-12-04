@@ -206,7 +206,7 @@ async function resolveExpectedShift(employeeId, dateKey) {
 // cover on top of their own override, an old 'cancelled' row) — every caller
 // that looks at a day's rows picks the same one: a working shift wins over a
 // swapped-blank day, which wins over a rest day, and 'cancelled' never counts.
-// Same order resolveExpectedShift and ສະຫຼຸບເງິນເດືອນ already follow.
+// Same order resolveExpectedShift and ສະຫຼຸບມື້ເຮັດວຽກ  already follow.
 const OVERRIDE_PRECEDENCE = ['scheduled', 'swapped', 'rest'];
 function pickDayOverride(rows) {
   let best = null;
@@ -396,7 +396,7 @@ async function recomputeDay(employeeId, dateKey, { force = false } = {}) {
 
   // A day an approved leave covers stays ລາ even when someone scans on it
   // (agreed 2026-10-28): the leave decides. The scan's times are still kept,
-  // so ປະຫວັດການສະແກນ and ສະຫຼຸບເງິນເດືອນ can flag the day for HR to check
+  // so ປະຫວັດການສະແກນ and ສະຫຼຸບມື້ເຮັດວຽກ  can flag the day for HR to check
   // (and correct the leave if they really came in) — and nothing is judged
   // late or early against a shift they were off from.
   const onLeave = await approvedLeaveCovers(employeeId, dateKey);

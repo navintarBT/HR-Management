@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 
-// A comment thread attached to one cell of ສະຫຼຸບເງິນເດືອນ — a reviewer leaves a
+// A comment thread attached to one cell of ສະຫຼຸບມື້ເຮັດວຽກ  — a reviewer leaves a
 // note on a specific number (or a specific day in the 1-31 grid) for whoever
 // maintains payroll to see and address. `column` is a flat string key
 // identifying which cell, so one field covers both cell kinds the page has:

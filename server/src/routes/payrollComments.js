@@ -40,7 +40,7 @@ function columnInRange(column, from, to) {
   return !!start && !!end && start >= from && end <= to;
 }
 
-// Same access as the page itself (ສະຫຼຸບເງິນເດືອນ) — admin/manager only.
+// Same access as the page itself (ສະຫຼຸບມື້ເຮັດວຽກ ) — admin/manager only.
 // Fetched in bulk once per page load, same as every other payroll-summary
 // data source (shifts, leaves, overtime, attendance-daily) — comment volume
 // is low enough that grouping client-side by employee+column is simpler and

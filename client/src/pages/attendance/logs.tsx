@@ -109,7 +109,7 @@ const AttendanceSummaryGrid: React.FC = () => {
   const isManager = identity?.role === 'admin' || identity?.role === 'manager';
   const isAdmin = identity?.role === 'admin';
 
-  // Sent here from ສະຫຼຸບເງິນເດືອນ (a day's ໄປແກ້ໄຂ): that person's row and
+  // Sent here from ສະຫຼຸບມື້ເຮັດວຽກ  (a day's ໄປແກ້ໄຂ): that person's row and
   // that day, opened for editing — no month or name to look for by hand.
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -144,7 +144,7 @@ const AttendanceSummaryGrid: React.FC = () => {
   const allEmployees = employeesData?.data ?? [];
 
   const [search, setSearch] = useState('');
-  // What the search box shows (set for HR when they arrive from ສະຫຼຸບເງິນເດືອນ).
+  // What the search box shows (set for HR when they arrive from ສະຫຼຸບມື້ເຮັດວຽກ ).
   const [searchInput, setSearchInput] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState<string>();
   const [positionFilter, setPositionFilter] = useState<string>();
@@ -377,7 +377,7 @@ const AttendanceSummaryGrid: React.FC = () => {
     isManager && !isRestDay(emp, dateKey, day) && !swappedByEmpDate[`${emp._id}_${dateKey}`];
 
   const [editing, setEditing] = useState<{ employee: Employee; dateKey: string } | null>(null);
-  // ບັນທຶກ ແລະ ກັບໄປ: back to ສະຫຼຸບເງິນເດືອນ once the fix is saved.
+  // ບັນທຶກ ແລະ ກັບໄປ: back to ສະຫຼຸບມື້ເຮັດວຽກ  once the fix is saved.
   const backAfterSave = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm();
@@ -726,7 +726,7 @@ const AttendanceSummaryGrid: React.FC = () => {
           <Space wrap>
             {fromPayroll && (
               <Button type="primary" ghost icon={<ArrowLeftOutlined />} onClick={backToPayroll} className="back-to-payroll">
-                ກັບໄປ ສະຫຼຸບເງິນເດືອນ
+                ກັບໄປ ສະຫຼຸບມື້ເຮັດວຽກ 
               </Button>
             )}
             <Button icon={<LeftOutlined />} onClick={() => goToMonth(range[0].subtract(1, 'month'))} />
@@ -923,7 +923,7 @@ const AttendanceSummaryGrid: React.FC = () => {
                   style.outline = '2px dashed #9254de';
                   style.outlineOffset = -2;
                 }
-                // The day picked on ສະຫຼຸບເງິນເດືອນ (see `marked`), until HR leaves.
+                // The day picked on ສະຫຼຸບມື້ເຮັດວຽກ  (see `marked`), until HR leaves.
                 const isMarked = marked === `${emp._id}_${dateKey}`;
                 if (isMarked) {
                   style.outline = '3px solid #fa541c';
@@ -938,7 +938,7 @@ const AttendanceSummaryGrid: React.FC = () => {
                   ...(isMarked ? { 'data-marked': 'from-payroll' } : {}),
                   style,
                   title: isMarked
-                    ? 'ມື້ທີ່ເລືອກມາຈາກ ສະຫຼຸບເງິນເດືອນ'
+                    ? 'ມື້ທີ່ເລືອກມາຈາກ ສະຫຼຸບມື້ເຮັດວຽກ '
                     : pendingSwapWith
                       ? `ມື້ສະຫຼັບຕຳແໜ່ງ — ຈະສະຫຼັບກັບ "${pendingSwapWith}" ມື້ນີ້`
                       : undefined,
@@ -1064,7 +1064,7 @@ const AttendanceSummaryGrid: React.FC = () => {
                       form.submit();
                     }}
                   >
-                    ບັນທຶກ ແລະ ກັບໄປ ສະຫຼຸບເງິນເດືອນ
+                    ບັນທຶກ ແລະ ກັບໄປ ສະຫຼຸບມື້ເຮັດວຽກ 
                   </Button>
                   <OkBtn />
                 </>

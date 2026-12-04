@@ -977,7 +977,7 @@ const EmployeeRestDayRuleTable: React.FC = () => {
 // if the day is already a rest day one way or another, and only matters for
 // a day they were expected to work and didn't. An absence on one of these
 // days is charged at the configured X1/X2/X3 tier, which folds straight into
-// the same x1/x2/x3 columns ການລາ's own deductions use on ສະຫຼຸບເງິນເດືອນ —
+// the same x1/x2/x3 columns ການລາ's own deductions use on ສະຫຼຸບມື້ເຮັດວຽກ  —
 // see payroll-summary/index.tsx.
 const NoAbsenceRuleTable: React.FC<{ employeesByPosition: Record<string, number> }> = ({ employeesByPosition }) => {
   const [search, setSearch] = useState('');

@@ -7,7 +7,7 @@ import type { AttendanceDaily, Employee, ScanEvidence } from '../../types';
 import { API_URL } from '../../providers/axios';
 import { ScanEvidenceView } from '../../components/ScanEvidenceView';
 
-// What ສະຫຼຸບເງິນເດືອນ already worked out about one cell, handed over as plain
+// What ສະຫຼຸບມື້ເຮັດວຽກ  already worked out about one cell, handed over as plain
 // facts — the page owns the rules (classifyDay and friends), this only shows
 // them next to what really happened that day.
 export interface DayFacts {

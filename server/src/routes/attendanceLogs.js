@@ -13,7 +13,7 @@ const router = express.Router();
 // neighbouring day instead of wondering where it went.
 const AROUND_MS = 6 * 3600 * 1000;
 
-// One person's punches around one shift-day, for ສະຫຼຸບເງິນເດືອນ's day detail:
+// One person's punches around one shift-day, for ສະຫຼຸບມື້ເຮັດວຽກ 's day detail:
 // which fall inside that day's scan window (the ones it's worked out from),
 // which came from a terminal and which HR typed (MANUAL), and the terminal's
 // own punches HR's fix replaced (voided) — the plain list below hides those.

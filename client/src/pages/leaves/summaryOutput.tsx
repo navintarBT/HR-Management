@@ -18,7 +18,7 @@ import {
 } from '../../components/PrintPicker';
 
 // ພິມ / ສົ່ງອອກ Excel / ສົ່ງອອກ CSV for the one-line-per-person summaries
-// (ສະຫຼຸບລາ, ສະຫຼຸບ OT), done the way ສະຫຼຸບເງິນເດືອນ does them (asked for
+// (ສະຫຼຸບລາ, ສະຫຼຸບ OT), done the way ສະຫຼຸບມື້ເຮັດວຽກ  does them (asked for
 // 2026-11-28). PrintPicker asks what to print or export: every department
 // (each on its own pages / under its own dividing row), chosen departments and
 // positions, or just what the page shows when it's narrowed by a search. The

@@ -1221,7 +1221,7 @@ const PayrollSummaryGrid: React.FC = () => {
     ];
     return {
       fileName: `payroll-summary_${rangeStartKey}_${rangeEndKey}`,
-      sheetName: 'ສະຫຼຸບເງິນເດືອນ',
+      sheetName: 'ສະຫຼຸບມື້ເຮັດວຽກ ',
       title: scope ? `ລາຍຊື່ພະນັກງານ${pickedScope(scope.sections, scope.all) || 'ທັງໝົດ'} ${periodLabel}` : printTitle,
       printedAt: dayjs().format('DD/MM/YYYY HH:mm'),
       frozenColumns: 4,
@@ -2179,7 +2179,7 @@ function CommentThreadPanel({
 }
 
 export const PayrollSummaryPage: React.FC = () => (
-  <List title="ສະຫຼຸບເງິນເດືອນ" breadcrumb={false}>
+  <List title="ສະຫຼຸບມື້ເຮັດວຽກ " breadcrumb={false}>
     <PayrollSummaryGrid />
   </List>
 );

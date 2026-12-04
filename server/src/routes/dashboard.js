@@ -157,7 +157,7 @@ router.get('/summary', authenticate, async (req, res, next) => {
 // ລາຍງານແຕ່ລະພະແນກ: for one day (today unless asked), every department's
 // people sorted into ມາ / ຂາດ / ພັກ / ລາ / ຍັງບໍ່ມາ / ບໍ່ມີຂໍ້ມູນ, with names,
 // plus the ສະຫຼັບກະ still waiting that touch the department. Same order of
-// precedence as ສະຫຼຸບເງິນເດືອນ (an approved leave first, then the day's own
+// precedence as ສະຫຼຸບມື້ເຮັດວຽກ  (an approved leave first, then the day's own
 // shift row, then the recurring rest day as it stood that day), except that
 // someone who scanned in on a rest day shows as ມາ (marked so) — this is about
 // who is actually here.

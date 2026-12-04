@@ -153,7 +153,7 @@ function RootLayout() {
           {
             name: 'payroll-summary',
             list: '/payroll-summary',
-            meta: { label: 'ສະຫຼຸບເງິນເດືອນ', icon: <DollarOutlined /> },
+            meta: { label: 'ສະຫຼຸບມື້ເຮັດວຽກ ', icon: <DollarOutlined /> },
           },
           {
             name: 'medicine-expenses',

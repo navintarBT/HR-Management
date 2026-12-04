@@ -44,7 +44,7 @@ function hasRegularShift(employee) {
 // populated, to read its flag): their own setting when they have one,
 // otherwise on for a position that has it on — and on for anyone with no
 // regular shift at all, who has no schedule to be judged against either
-// (asked for 2026-10-28). Covers ສະຫຼຸບເງິນເດືອນ's blank-unless-scanned
+// (asked for 2026-10-28). Covers ສະຫຼຸບມື້ເຮັດວຽກ 's blank-unless-scanned
 // days, marking ມາແທນ, and taking more than one cover a day.
 // client/src/utils/substituteRule.ts mirrors this.
 function followsIrregularRule(employee) {

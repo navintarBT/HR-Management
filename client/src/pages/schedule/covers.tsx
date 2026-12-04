@@ -67,7 +67,7 @@ function hoursBetween(start?: string, end?: string): number {
   return minutes / 60;
 }
 
-// The print is ສະຫຼຸບເງິນເດືອນ's (payroll-summary/index.tsx) layout as is —
+// The print is ສະຫຼຸບມື້ເຮັດວຽກ 's (payroll-summary/index.tsx) layout as is —
 // the page, the header row, the column-header colours, the legend and the
 // signature lines — the same for both views: this page's own columns, then the
 // seven weekdays of the weekly roster, or the dates picked in the month view.
@@ -407,7 +407,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     return status.kind === 'work' ? { start: status.start, end: status.end } : regularTimeOn(emp, dateKey);
   };
 
-  // Same choices as ສະຫຼຸບເງິນເດືອນ's ກອງຕາມບຸກຄົນ — narrowed by the other two.
+  // Same choices as ສະຫຼຸບມື້ເຮັດວຽກ 's ກອງຕາມບຸກຄົນ — narrowed by the other two.
   const personOptions = useMemo(
     () =>
       allEmployees
@@ -508,7 +508,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     : usingRange
       ? `ວັນທີ ${rangeStart.format('DD/MM/YYYY')} - ${rangeEnd.format('DD/MM/YYYY')}`
       : `ປະຈໍາເດືອນ ${monthStart.format('MMMM YYYY')}`;
-  // Worded the way ສະຫຼຸບເງິນເດືອນ words its own.
+  // Worded the way ສະຫຼຸບມື້ເຮັດວຽກ  words its own.
   const printTitle = (() => {
     let base = 'ຕາຕະລາງການເຮັດແທນ';
     if (!selectedDepartment && !selectedPosition && !selectedPerson) {
@@ -1198,7 +1198,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
           .covers-print-table, .covers-print-table *, .covers-print-only, .covers-print-only * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
           body:has(.covers-print-table) .ant-layout-header { display: none !important; }
           body:has(.covers-print-table) .ant-page-header-heading { display: none !important; }
-          /* ສະຫຼຸບເງິນເດືອນ has no side menu at all (AppSider's HIDDEN_ON_PATHS);
+          /* ສະຫຼຸບມື້ເຮັດວຽກ  has no side menu at all (AppSider's HIDDEN_ON_PATHS);
              this page keeps it on screen, so the print drops it and the space
              held for it to match. */
           body:has(.covers-print-table) .ant-layout-has-sider > aside.ant-layout-sider,
@@ -1383,7 +1383,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
             <thead>
               <tr>
                 {/* Spans the whole header row so it repeats on every printed page
-                    with the column headers below it, as on ສະຫຼຸບເງິນເດືອນ. */}
+                    with the column headers below it, as on ສະຫຼຸບມື້ເຮັດວຽກ . */}
                 <th colSpan={PRINT_FIXED_COLS.length + blockDays.length} style={{ border: '1px solid #999', borderBottom: '2px solid #A9761E', padding: '6px 10px', background: '#fff' }}>
                   <div style={{ display: 'flex', alignItems: 'center', fontSize: 11 }}>
                     <div style={{ fontWeight: 700, letterSpacing: 1, minWidth: 90, textAlign: 'left' }}>ROMEO</div>

@@ -4,7 +4,7 @@ import { DownOutlined, RightOutlined } from '@ant-design/icons';
 import type { Employee } from '../types';
 import type { SheetSectionRow } from '../utils/exportSheet';
 
-// ພິມ / ສົ່ງອອກ on the pages with a staff table (ສະຫຼຸບເງິນເດືອນ, ການເຮັດແທນ,
+// ພິມ / ສົ່ງອອກ on the pages with a staff table (ສະຫຼຸບມື້ເຮັດວຽກ , ການເຮັດແທນ,
 // ປະຫວັດການສະແກນ, ລາຍງານການສະແກນ): pick what to print or export instead of
 // filtering the page one department at a time — ທັງໝົດ (every department, one
 // after the other: each on its own pages when printed, under a dividing row
