@@ -5,7 +5,7 @@ import { Table, Button, Modal, Form, DatePicker, Input, Select, Space, Typograph
 import { PlusOutlined, EditOutlined, DeleteOutlined, LeftOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import type { Employee, Identity, Leave, Department, Position } from '../../types';
-import { LeaveStatusTag } from '../../components/StatusTags';
+import { LeaveStatusTag, requestStatusText } from '../../components/StatusTags';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
@@ -295,12 +295,18 @@ export const LeaveSummaryGrid: React.FC = () => {
   );
 };
 
+// A request whose employee came with it (the list populates it).
+type LeaveRow = Leave & { employee: Employee };
+const hasLeaveEmployee = (l: Leave): l is LeaveRow => !!l.employee && typeof l.employee === 'object';
+const daysValue = (n: number | null | undefined) => (n != null ? { text: `${n} ມື້`, cell: { value: n, numFmt: DAYS_FORMAT } } : { text: '-' });
+const leaveDays = (l: Leave) => dayjs(l.endDate).diff(dayjs(l.startDate), 'day') + 1;
+
 export const LeaveDetailList: React.FC = () => {
   const { data: identity } = useGetIdentity<Identity>();
   const canApprove = identity?.role === 'admin' || identity?.role === 'manager';
   const isAdmin = identity?.role === 'admin';
 
-  const { monthStart, monthKey, toolbar, matchesEmployee } = useLeaveFilters();
+  const { monthStart, monthKey, toolbar, matchesEmployee, search } = useLeaveFilters();
 
   const [departmentFilter, setDepartmentFilter] = useState<string>();
   const [positionFilter, setPositionFilter] = useState<string>();
@@ -518,10 +524,111 @@ export const LeaveDetailList: React.FC = () => {
     );
   };
 
+  // ພິມ / ສົ່ງອອກ (2026-12-05): a line per request as the table shows it. The
+  // print keeps the columns that fit an A4 page; the Excel / CSV has them all.
+  const usedOf = (row: LeaveRow) => usedDaysByEmployee[row.employee._id] ?? 0;
+  const outputColumns: SummaryColumn<LeaveRow>[] = [
+    { header: 'ມື້ເລີ່ມວຽກ', printWidth: 0, sheetWidth: 13, printHidden: true, value: (r) => ({ text: r.employee.hireDate ? dayjs(r.employee.hireDate).format('DD/MM/YYYY') : '-' }) },
+    {
+      header: 'ອາຍຸການເຮັດວຽກ',
+      printWidth: 70,
+      sheetWidth: 15,
+      text: true,
+      value: (r) => {
+        if (!r.employee.hireDate) return { text: '-' };
+        const full = wasCompletedOneYearForRecord(r, r.employee.hireDate);
+        return { text: full ? 'ຄົບ 1 ປີ' : 'ຍັງບໍ່ຮອດ 1 ປີ', color: full ? '#389E0D' : '#D48806' };
+      },
+    },
+    { header: 'ເຫດຜົນທີ່ລາ', printWidth: 100, sheetWidth: 26, text: true, value: (r) => ({ text: r.reason || '-' }) },
+    {
+      header: 'ວັນທີລາ',
+      printWidth: 72,
+      sheetWidth: 16,
+      text: true,
+      // A request split at the 1-year anniversary says which half it is, as the tag on screen does.
+      value: (r) => ({ text: `${dayjs(r.startDate).format('DD/MM/YYYY')}${r.splitGroupId ? ` (${r.splitPart === 'before' ? '1/2' : '2/2'})` : ''}` }),
+    },
+    { header: 'ຫາວັນທີ', printWidth: 68, sheetWidth: 12, value: (r) => ({ text: dayjs(r.endDate).format('DD/MM/YYYY') }) },
+    { header: 'ເຂົ້າວຽກປົກກະຕິ', printWidth: 0, sheetWidth: 14, printHidden: true, value: (r) => ({ text: dayjs(r.endDate).add(1, 'day').format('DD/MM/YYYY') }) },
+    { header: 'ລາຈັກມື້', printWidth: 44, sheetWidth: 10, value: (r) => daysValue(leaveDays(r)) },
+    { header: 'ລາໄປແລ້ວຈັກມື້', printWidth: 0, sheetWidth: 13, printHidden: true, value: (r) => daysValue(hasCompletedOneYear(r.employee.hireDate) ? usedOf(r) : 0) },
+    { header: 'ລວມທັງໝົດ', printWidth: 0, sheetWidth: 11, printHidden: true, value: (r) => daysValue(usedOf(r)) },
+    {
+      header: 'ຍັງຈັກມື້',
+      printWidth: 46,
+      sheetWidth: 10,
+      value: (r) => {
+        const total = r.employee.annualLeaveDays;
+        if (total == null) return { text: '-' };
+        const remaining = total - usedOf(r);
+        return { ...daysValue(remaining), ...(remaining < 0 ? { color: '#CF1322' } : {}) };
+      },
+    },
+    { header: 'ມື້ທີ່ຕ້ອງຕັດເງີນ x1', printWidth: 52, sheetWidth: 12, value: (r) => daysValue(r.deductDaysX1) },
+    { header: 'ປ', printWidth: 38, sheetWidth: 8, value: (r) => daysValue(r.deductDaysX2) },
+    { header: 'ຕັດເງີນຈັກເທົ່າ', printWidth: 44, sheetWidth: 10, value: (r) => ({ text: r.deductAmount || '-' }) },
+    {
+      header: 'ຈຳນວນເງິນທີ່ຕັດ',
+      printWidth: 66,
+      sheetWidth: 14,
+      value: (r) => (r.deductAmountTotal != null ? { text: r.deductAmountTotal.toLocaleString(), cell: { value: r.deductAmountTotal, numFmt: MONEY_FORMAT } } : { text: '-' }),
+    },
+    {
+      header: 'ຫມາຍເຫດ',
+      printWidth: 100,
+      sheetWidth: 34,
+      text: true,
+      value: (r) => ({ text: [formatRestDayOverlaps(r.restDayOverlaps), r.deductNote, r.recalcNote].filter(Boolean).join(' — ') || '-' }),
+    },
+    { header: 'ສະຖານະ', printWidth: 66, sheetWidth: 13, value: (r) => requestStatusText(r.status) },
+  ];
+  // ລວມ of the approved requests only — a pending or refused one isn't leave taken.
+  const outputTotals = (items: LeaveRow[]) => {
+    const approved = items.filter((r) => r.status === 'approved');
+    const add = (pick: (r: LeaveRow) => number | null | undefined) => approved.reduce((n, r) => n + (pick(r) ?? 0), 0);
+    const money = add((r) => r.deductAmountTotal);
+    return outputColumns.map((c) => {
+      if (c.header === 'ລາຈັກມື້') return daysValue(add(leaveDays));
+      if (c.header === 'ມື້ທີ່ຕ້ອງຕັດເງີນ x1') return daysValue(add((r) => r.deductDaysX1));
+      if (c.header === 'ປ') return daysValue(add((r) => r.deductDaysX2));
+      if (c.header === 'ຈຳນວນເງິນທີ່ຕັດ') return { text: money ? money.toLocaleString() : '-', cell: { value: money, numFmt: MONEY_FORMAT } };
+      if (c.header === 'ສະຖານະ') return { text: 'ສະເພາະອະນຸມັດແລ້ວ' };
+      return null;
+    });
+  };
+  const outputRange: [Dayjs, Dayjs] = customRange ?? [monthStart.startOf('month'), monthStart.endOf('month')];
+  const departmentName = departmentSelect.options?.find((o) => o.value === departmentFilter)?.label;
+  const positionName = allPositions.find((p) => p._id === positionFilter)?.name;
+  const output = useSummaryOutput<LeaveRow>({
+    prefix: 'leave-manage',
+    name: 'ຄໍາຂໍລາ',
+    fileName: `leave-requests_${outputRange[0].format('YYYY-MM-DD')}_${outputRange[1].format('YYYY-MM-DD')}`,
+    periodLabel: periodLabelOf(outputRange[0], outputRange[1]),
+    // Every request in the period, whatever the filters — what ທັງໝົດ and the chosen departments take.
+    everyone: allLeaves.filter(hasLeaveEmployee).filter((l) =>
+      customRange
+        ? !dayjs(l.startDate).isAfter(customRange[1], 'day') && !dayjs(l.endDate).isBefore(customRange[0], 'day')
+        : dayjs(l.startDate).format('YYYY-MM') === monthKey
+    ),
+    shown: leaves.filter(hasLeaveEmployee),
+    columns: outputColumns,
+    employeeOf: (r) => r.employee,
+    // ລະຫັດ as this table shows it: the scanner ID.
+    codeOf: (r) => r.employee.deviceUserId,
+    totals: outputTotals,
+    departmentFilter,
+    positionFilter,
+    filterLabel: [departmentName && `ພະແນກ ${departmentName}`, positionName && `ຕຳແໜ່ງ ${positionName}`, search && `ຄົ້ນຫາ "${search}"`].filter(Boolean).join(' '),
+    narrowed: !!search,
+  });
+
   const { ref: toolbarRef, stackTop, offsetHeader } = useTableStickyOffset();
 
   return (
     <div>
+      {/* The page itself — the print is output.printArea below. */}
+      <div className={output.noPrintClass}>
       <div ref={toolbarRef} style={{ position: 'sticky', top: stackTop, zIndex: 9, background: 'var(--app-surface-bg)', paddingBottom: 16 }}>
         <Space direction="vertical" style={{ width: '100%' }}>
           {toolbar}
@@ -555,6 +662,7 @@ export const LeaveDetailList: React.FC = () => {
               value={positionFilter}
               onChange={(v: any) => setPositionFilter(v)}
             />
+            {output.buttons}
           </Space>
           <Button type="primary" icon={<PlusOutlined />} onClick={() => show()}>
             ຂໍລາ
@@ -742,6 +850,9 @@ export const LeaveDetailList: React.FC = () => {
           />
         )}
       </Table>
+      </div>
+
+      {output.printArea}
 
       <Modal {...modalProps} title="ຂໍລາງານ" destroyOnClose>
         <Form {...formProps} layout="vertical">

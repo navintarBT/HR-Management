@@ -22,6 +22,11 @@ const attendanceStatusMap: Record<AttendanceStatus, { label: string; color: stri
   substituted: { label: 'ມາແທນ', color: 'cyan' },
 };
 
+// A leave / OT request's status in words, with its colour as print and Excel
+// show it (ພິມ / ສົ່ງອອກ on ຈັດການຄໍາຂໍລາ and ຈັດການ OT).
+const REQUEST_STATUS_HEX: Record<LeaveStatus, string> = { pending: '#D48806', approved: '#389E0D', rejected: '#CF1322' };
+export const requestStatusText = (status: LeaveStatus) => ({ text: leaveStatusMap[status]?.label ?? status, color: REQUEST_STATUS_HEX[status] });
+
 export const LeaveStatusTag: React.FC<{ status: LeaveStatus }> = ({ status }) => {
   const item = leaveStatusMap[status];
   return <Tag color={item.color}>{item.label}</Tag>;

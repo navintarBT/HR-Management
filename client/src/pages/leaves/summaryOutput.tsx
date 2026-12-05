@@ -61,6 +61,9 @@ export type SummaryColumn<T = Employee> = {
   value: (item: T) => SummaryValue;
   // Free text (ລາຍການ, ໝາຍເຫດ): left-aligned, and wrapping in print instead of cut off.
   text?: boolean;
+  // In the Excel / CSV only — a wide table's lesser columns, so the print still
+  // fits the A4 page.
+  printHidden?: boolean;
 };
 
 const PRINT_TH: CSSProperties = {
@@ -109,6 +112,7 @@ export function useSummaryOutput<T = Employee>({
   narrowed,
   employeeOf = asEmployee,
   keyOf = ownId,
+  codeOf,
   totals,
 }: {
   // Class prefix for this page's print rules, e.g. 'leave-summary'.
@@ -136,6 +140,8 @@ export function useSummaryOutput<T = Employee>({
   employeeOf?: (item: T) => Employee;
   // A line's own id (a person's or a bill's).
   keyOf?: (item: T) => string;
+  // What the ລະຫັດ column shows — the employee code unless the page shows another.
+  codeOf?: (item: T) => string | undefined;
   // A closing ລວມ row: one value per column (null leaves it empty), worked out
   // from the lines printed or exported.
   totals?: (items: T[]) => (SummaryValue | null)[];
@@ -150,6 +156,10 @@ export function useSummaryOutput<T = Employee>({
   const printedAt = () => dayjs().format('DD/MM/YYYY HH:mm');
   const currentLabel = narrowed ? filterLabel : undefined;
   const employeeIdOf = (item: T) => employeeOf(item)._id;
+  const code = (item: T) => (codeOf ? codeOf(item) : employeeOf(item).employeeCode) || '-';
+  // The columns the print has room for, each with its place among all of them
+  // (what `totals` lines up with).
+  const printColumns = columns.map((column, index) => ({ column, index })).filter(({ column }) => !column.printHidden);
   // Headings count people, not lines (one person can have several bills).
   const peopleIn = (items: T[]) => new Set(items.map(employeeIdOf)).size;
   const people = [...new Map(everyone.map((item) => [employeeIdOf(item), employeeOf(item)])).values()];
@@ -159,7 +169,7 @@ export function useSummaryOutput<T = Employee>({
       const emp = employeeOf(item);
       return [
         idx + 1,
-        emp.employeeCode || '-',
+        code(item),
         { value: fullName(emp), align: 'left' as const },
         ...columns.map((c) => {
           const v = c.value(item);
@@ -219,7 +229,7 @@ export function useSummaryOutput<T = Employee>({
         rows: groupBySection([section], everyone, employeeIdOf)[0]?.items ?? [],
       }))
     : [{ key: 'shown', title: shownTitle, rows: shown }];
-  const totalColumns = 3 + columns.length;
+  const totalColumns = 3 + printColumns.length;
 
   const buttons = (
     <>
@@ -267,7 +277,7 @@ export function useSummaryOutput<T = Employee>({
                 <col style={{ width: 34 }} />
                 <col style={{ width: 64 }} />
                 <col style={{ width: 210 }} />
-                {columns.map((c) => (
+                {printColumns.map(({ column: c }) => (
                   <col key={c.header} style={{ width: c.printWidth }} />
                 ))}
               </colgroup>
@@ -285,7 +295,7 @@ export function useSummaryOutput<T = Employee>({
                   <th style={PRINT_TH}>ລ/ດ</th>
                   <th style={PRINT_TH}>ລະຫັດ</th>
                   <th style={PRINT_TH}>ຊື່</th>
-                  {columns.map((c) => {
+                  {printColumns.map(({ column: c }) => {
                     const [main, sub] = c.header.split('\n');
                     return (
                       <th key={c.header} style={PRINT_TH}>
@@ -310,9 +320,9 @@ export function useSummaryOutput<T = Employee>({
                       return (
                         <tr key={keyOf(item)}>
                           <td style={PRINT_TD}>{idx + 1}</td>
-                          <td style={PRINT_TD}>{emp.employeeCode || '-'}</td>
+                          <td style={PRINT_TD}>{code(item)}</td>
                           <td style={{ ...PRINT_TD, textAlign: 'left' }}>{fullName(emp)}</td>
-                          {columns.map((c) => {
+                          {printColumns.map(({ column: c }) => {
                             const v = c.value(item);
                             return (
                               <td key={c.header} style={{ ...(c.text ? PRINT_TEXT_TD : PRINT_TD), ...(v.bold ? { fontWeight: 700 } : {}), ...(v.color ? { color: v.color } : {}) }}>
@@ -330,11 +340,14 @@ export function useSummaryOutput<T = Employee>({
                     <td colSpan={3} style={PRINT_TOTAL}>
                       ລວມ
                     </td>
-                    {totals(block.rows).map((v, i) => (
-                      <td key={columns[i]?.header ?? i} style={PRINT_TOTAL}>
-                        {v?.text ?? ''}
-                      </td>
-                    ))}
+                    {(() => {
+                      const values = totals(block.rows);
+                      return printColumns.map(({ column: c, index }) => (
+                        <td key={c.header} style={PRINT_TOTAL}>
+                          {values[index]?.text ?? ''}
+                        </td>
+                      ));
+                    })()}
                   </tr>
                 )}
               </tbody>

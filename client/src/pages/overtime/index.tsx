@@ -5,7 +5,7 @@ import { Table, Button, Modal, Form, Select, DatePicker, TimePicker, Input, Spac
 import { PlusOutlined, EditOutlined, DeleteOutlined, LeftOutlined, RightOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import type { Department, Employee, Identity, Overtime, Position } from '../../types';
-import { OvertimeStatusTag } from '../../components/StatusTags';
+import { OvertimeStatusTag, requestStatusText } from '../../components/StatusTags';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter as withTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
@@ -302,12 +302,45 @@ export const OvertimeSummaryGrid: React.FC = () => {
   );
 };
 
+// An OT entry whose employee came with it (the list populates it).
+type OvertimeRow = Overtime & { employee: Employee };
+const hasOtEmployee = (ot: Overtime): ot is OvertimeRow => !!ot.employee && typeof ot.employee === 'object';
+const isFullDay = (ot: Overtime) => ot.startTime === '00:00' && ot.endTime === '00:00';
+
+// ພິມ / ສົ່ງອອກ on ຈັດການ OT (2026-12-05): a line per entry as the table shows it.
+const OT_OUTPUT_COLUMNS: SummaryColumn<OvertimeRow>[] = [
+  { header: 'ວັນທີ່/ເດືອນ/ປີ', printWidth: 72, sheetWidth: 13, value: (ot) => ({ text: dayjs(ot.date).format('DD/MM/YYYY') }) },
+  { header: 'ຈັກໂມງຫາຈັກໂມງ', printWidth: 88, sheetWidth: 15, value: (ot) => ({ text: isFullDay(ot) ? 'ເຕັມມື້' : `${ot.startTime} - ${ot.endTime}` }) },
+  {
+    header: 'ລວມຊົ່ວໂມງ',
+    printWidth: 64,
+    sheetWidth: 12,
+    value: (ot) => {
+      const h = computeHours(ot.startTime, ot.endTime);
+      return { text: `${h} ຊມ.`, cell: { value: h, numFmt: 'General" ຊມ."' } };
+    },
+  },
+  { header: 'ເຫດຜົນ', printWidth: 170, sheetWidth: 30, text: true, value: (ot) => ({ text: ot.reason || '-' }) },
+  { header: 'ຜູ້ອະນຸມັດ', printWidth: 130, sheetWidth: 22, value: (ot) => ({ text: ot.approver && typeof ot.approver === 'object' ? employeeName(ot.approver as Employee) : '-' }) },
+  { header: 'ໝາຍເຫດ', printWidth: 130, sheetWidth: 26, text: true, value: (ot) => ({ text: ot.note || '' }) },
+  { header: 'ສະຖານະ', printWidth: 80, sheetWidth: 13, value: (ot) => requestStatusText(ot.status) },
+];
+// ລວມ of the approved entries only, as ສະຫຼຸບ OT counts them.
+const otOutputTotals = (items: OvertimeRow[]) => {
+  const hours = items.filter((ot) => ot.status === 'approved').reduce((n, ot) => n + computeHours(ot.startTime, ot.endTime), 0);
+  return OT_OUTPUT_COLUMNS.map((c) => {
+    if (c.header === 'ລວມຊົ່ວໂມງ') return { text: hours > 0 ? formatOtTotal(hours) : '-', cell: { value: Math.round(hours * 100) / 100, numFmt: 'General" ຊມ."' } };
+    if (c.header === 'ສະຖານະ') return { text: 'ສະເພາະອະນຸມັດແລ້ວ' };
+    return null;
+  });
+};
+
 export const OvertimeDetailList: React.FC = () => {
   const { data: identity } = useGetIdentity<Identity>();
   const canWrite = identity?.role === 'admin' || identity?.role === 'manager';
   const isAdmin = identity?.role === 'admin';
 
-  const { range, toolbar, matchesEmployee } = useOvertimeFilters();
+  const { range, renderToolbar, matchesEmployee, departmentFilter, positionFilter, search, filterLabel } = useOvertimeFilters();
   const rangeStartKey = range[0].format('YYYY-MM-DD');
   const rangeEndKey = range[1].format('YYYY-MM-DD');
 
@@ -325,6 +358,22 @@ export const OvertimeDetailList: React.FC = () => {
     () => allRows.filter((ot) => matchesEmployee(typeof ot.employee === 'object' ? ot.employee : undefined)),
     [allRows, matchesEmployee]
   );
+  const output = useSummaryOutput<OvertimeRow>({
+    prefix: 'ot-manage',
+    name: 'ລາຍການ OT',
+    fileName: `ot-requests_${rangeStartKey}_${rangeEndKey}`,
+    periodLabel: periodLabelOf(range[0], range[1]),
+    // Every entry in the range, whatever the filters — what ທັງໝົດ and the chosen departments take.
+    everyone: allRows.filter(hasOtEmployee),
+    shown: rows.filter(hasOtEmployee),
+    columns: OT_OUTPUT_COLUMNS,
+    employeeOf: (ot) => ot.employee,
+    totals: otOutputTotals,
+    departmentFilter,
+    positionFilter,
+    filterLabel,
+    narrowed: !!search,
+  });
 
   const { selectProps: employeeSelect } = useSelect<Employee>({
     resource: 'employees',
@@ -459,9 +508,11 @@ export const OvertimeDetailList: React.FC = () => {
 
   return (
     <div>
+      {/* The page itself — the print is output.printArea below. */}
+      <div className={output.noPrintClass}>
       <div ref={toolbarRef} style={{ position: 'sticky', top: stackTop, zIndex: 9, background: 'var(--app-surface-bg)', paddingBottom: 16 }}>
         <Space direction="vertical" style={{ width: '100%' }}>
-          {toolbar}
+          {renderToolbar(output.buttons)}
           {canWrite && (
             <Button type="primary" icon={<PlusOutlined />} onClick={() => show()}>
               ສະເໜີ OT
@@ -528,6 +579,9 @@ export const OvertimeDetailList: React.FC = () => {
           />
         )}
       </Table>
+      </div>
+
+      {output.printArea}
 
       <Modal
         {...modalProps}
