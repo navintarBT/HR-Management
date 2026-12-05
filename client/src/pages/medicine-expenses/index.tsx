@@ -7,6 +7,7 @@ import dayjs, { type Dayjs } from 'dayjs';
 import type { Department, Employee, Identity, MedicineExpense, Position } from '../../types';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter as withTextFilter } from '../../utils/selectFilters';
+import { MONEY_FORMAT, periodLabelOf, useSummaryOutput, type SummaryColumn, type SummaryValue } from '../leaves/summaryOutput';
 
 const { RangePicker: DateRangePicker } = DatePicker;
 
@@ -15,6 +16,36 @@ function idOf(value: unknown) {
 }
 
 const employeeName = (v?: Employee | string) => (v && typeof v === 'object' ? `${v.firstName ?? ''} ${v.lastName ?? ''}` : '-');
+
+// A bill whose employee came with it (the list populates it).
+type ExpenseRow = MedicineExpense & { employee: Employee };
+const hasEmployee = (row: MedicineExpense): row is ExpenseRow => !!row.employee && typeof row.employee === 'object';
+
+// An amount as the table shows it; a number in Excel (it adds up, a zero shows "-").
+const money = (n: number | undefined, bold = false): SummaryValue => ({ text: n ? n.toLocaleString() : '-', cell: { value: n ?? 0, numFmt: MONEY_FORMAT }, bold });
+
+// ພິມ / ສົ່ງອອກ Excel / ສົ່ງອອກ CSV (2026-12-05): the table's columns after
+// ລ/ດ, ລະຫັດ, ຊື່ — the bills position by position, with a ລວມ of both amounts.
+const OUTPUT_COLUMNS: SummaryColumn<ExpenseRow>[] = [
+  {
+    header: 'ອາຍຸການເຮັດວຽກ',
+    printWidth: 130,
+    sheetWidth: 24,
+    value: (row) => {
+      const hireDate = row.employee.hireDate;
+      if (!hireDate) return { text: '-' };
+      const full = dayjs().diff(dayjs(hireDate), 'year') >= 1;
+      return { text: `${dayjs(hireDate).format('DD/MM/YYYY')} · ${full ? 'ຄົບ 1 ປີ' : 'ຍັງບໍ່ຮອດ 1 ປີ'}`, color: full ? '#389E0D' : '#D48806' };
+    },
+  },
+  { header: 'ວ.ດ.ປ /ບິນຢາ', printWidth: 80, sheetWidth: 13, value: (row) => ({ text: row.billDate ? dayjs(row.billDate).format('DD/MM/YYYY') : '-' }) },
+  { header: 'ລາຍການ', printWidth: 230, sheetWidth: 36, text: true, value: (row) => ({ text: row.items || '-' }) },
+  { header: 'ຍອດບີນຢາ', printWidth: 90, sheetWidth: 14, value: (row) => money(row.billAmount) },
+  { header: 'ຮ້ານຕ້ອງຈ່າຍ', printWidth: 90, sheetWidth: 14, value: (row) => money(row.shopPayAmount, true) },
+  { header: 'ໝາຍເຫດ', printWidth: 160, sheetWidth: 28, text: true, value: (row) => ({ text: row.note || '' }) },
+];
+const sum = (rows: ExpenseRow[], pick: (row: ExpenseRow) => number | undefined) => rows.reduce((total, row) => total + (pick(row) ?? 0), 0);
+const outputTotals = (rows: ExpenseRow[]) => [null, null, null, money(sum(rows, (r) => r.billAmount)), money(sum(rows, (r) => r.shopPayAmount), true), null];
 
 const MedicineExpenseListPage: React.FC = () => {
   const { data: identity } = useGetIdentity<Identity>();
@@ -77,6 +108,27 @@ const MedicineExpenseListPage: React.FC = () => {
       }),
     [allRows, search, departmentFilter, positionFilter]
   );
+
+  // Every bill this period with its employee, whatever the filters — what
+  // ພິມ / ສົ່ງອອກ ທັງໝົດ and the chosen departments take.
+  const everyone = useMemo(() => allRows.filter(hasEmployee), [allRows]);
+  const departmentName = departmentSelect.options?.find((o) => o.value === departmentFilter)?.label;
+  const positionName = allPositions.find((p) => p._id === positionFilter)?.name;
+  const output = useSummaryOutput<ExpenseRow>({
+    prefix: 'medicine-expenses',
+    name: 'ຄ່າຢາ',
+    fileName: `medicine-expenses_${rangeStartKey}_${rangeEndKey}`,
+    periodLabel: periodLabelOf(range[0], range[1]),
+    everyone,
+    shown: rows.filter(hasEmployee),
+    columns: OUTPUT_COLUMNS,
+    employeeOf: (row) => row.employee,
+    totals: outputTotals,
+    departmentFilter,
+    positionFilter,
+    filterLabel: [departmentName && `ພະແນກ ${departmentName}`, positionName && `ຕຳແໜ່ງ ${positionName}`, search && `ຄົ້ນຫາ "${search}"`].filter(Boolean).join(' '),
+    narrowed: !!search,
+  });
 
   const { selectProps: employeeSelect } = useSelect<Employee>({
     resource: 'employees',
@@ -147,6 +199,8 @@ const MedicineExpenseListPage: React.FC = () => {
 
   return (
     <List title="ຄ່າຢາ" breadcrumb={false}>
+      {/* The page itself — the print is output.printArea below. */}
+      <div className={output.noPrintClass}>
       <div ref={toolbarRef} style={{ position: 'sticky', top: stackTop, zIndex: 9, background: 'var(--app-surface-bg)', paddingBottom: 16 }}>
         <Space direction="vertical" style={{ width: '100%' }}>
           <Space wrap>
@@ -192,6 +246,7 @@ const MedicineExpenseListPage: React.FC = () => {
               value={positionFilter}
               onChange={(v: any) => setPositionFilter(v)}
             />
+            {output.buttons}
           </Space>
         </Space>
       </div>
@@ -273,6 +328,9 @@ const MedicineExpenseListPage: React.FC = () => {
           />
         )}
       </Table>
+      </div>
+
+      {output.printArea}
 
       <Modal {...modalProps} title="ເພີ່ມລາຍການຄ່າຢາ" afterClose={refreshAll}>
         <Form {...formProps} onFinish={submitCreate} layout="vertical">

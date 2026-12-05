@@ -10,7 +10,6 @@ import {
   groupBySection,
   pickedScope,
   positionHeading,
-  positionRows,
   positionsNote,
   sectionHeading,
   usePrintJob,
@@ -25,7 +24,8 @@ import {
 // print is a real <table> on A4 landscape, laid out like payroll's: ROMEO, the
 // title and the print time repeating on every page, people position by
 // position, the signature lines at the end. PDF = ພິມ, then "Save as PDF" in
-// the print dialog, the same as on payroll.
+// the print dialog, the same as on payroll. Also ຄ່າຢາ (2026-12-05), where a
+// line is a bill rather than a person: `employeeOf` says whose it is.
 
 const LAO_MONTHS = [
   'ມັງກອນ', 'ກຸມພາ', 'ມີນາ', 'ເມສາ', 'ພຶດສະພາ', 'ມິຖຸນາ',
@@ -53,12 +53,14 @@ export type SummaryValue = {
   color?: string; // #rrggbb
 };
 
-export type SummaryColumn = {
+export type SummaryColumn<T = Employee> = {
   // A second line after "\n" prints smaller, under the first.
   header: string;
   printWidth: number; // px on the A4 page (shared out to fill its width)
   sheetWidth: number; // Excel column width
-  value: (emp: Employee) => SummaryValue;
+  value: (item: T) => SummaryValue;
+  // Free text (ລາຍການ, ໝາຍເຫດ): left-aligned, and wrapping in print instead of cut off.
+  text?: boolean;
 };
 
 const PRINT_TH: CSSProperties = {
@@ -86,9 +88,14 @@ const PRINT_TD: CSSProperties = {
   overflow: 'hidden',
 };
 
-const fullName = (emp: Employee) => `${emp.firstName ?? ''} ${emp.lastName ?? ''}`.trim();
+const PRINT_TEXT_TD: CSSProperties = { ...PRINT_TD, textAlign: 'left', whiteSpace: 'normal', overflow: 'visible', wordBreak: 'break-word' };
+const PRINT_TOTAL: CSSProperties = { ...PRINT_TH, textAlign: 'center' };
 
-export function useSummaryOutput({
+const fullName = (emp: Employee) => `${emp.firstName ?? ''} ${emp.lastName ?? ''}`.trim();
+const asEmployee = <T,>(item: T) => item as unknown as Employee;
+const ownId = <T,>(item: T) => (item as unknown as { _id: string })._id;
+
+export function useSummaryOutput<T = Employee>({
   prefix,
   name,
   fileName,
@@ -100,6 +107,9 @@ export function useSummaryOutput({
   positionFilter,
   filterLabel,
   narrowed,
+  employeeOf = asEmployee,
+  keyOf = ownId,
+  totals,
 }: {
   // Class prefix for this page's print rules, e.g. 'leave-summary'.
   prefix: string;
@@ -110,10 +120,10 @@ export function useSummaryOutput({
   periodLabel: string;
   // Every person with a line this period, whatever the page is filtered to —
   // what ທັງໝົດ and the chosen departments are taken from.
-  everyone: Employee[];
+  everyone: T[];
   // The lines on screen now.
-  shown: Employee[];
-  columns: SummaryColumn[];
+  shown: T[];
+  columns: SummaryColumn<T>[];
   departmentFilter?: string;
   positionFilter?: string;
   // The page's filters in words ("ພະແນກ ເສີບ ຄົ້ນຫາ "ສິດ""), for the title of
@@ -122,6 +132,13 @@ export function useSummaryOutput({
   // Narrowed in a way the picker can't repeat (a code/name search): offer
   // printing just what's shown.
   narrowed?: boolean;
+  // Whose a line is — the line itself when it's a person (the default).
+  employeeOf?: (item: T) => Employee;
+  // A line's own id (a person's or a bill's).
+  keyOf?: (item: T) => string;
+  // A closing ລວມ row: one value per column (null leaves it empty), worked out
+  // from the lines printed or exported.
+  totals?: (items: T[]) => (SummaryValue | null)[];
 }) {
   const [printPickerOpen, setPrintPickerOpen] = useState(false);
   const { job: printJob, print: printSections } = usePrintJob();
@@ -132,17 +149,34 @@ export function useSummaryOutput({
   const shownTitle = titleOf(filterLabel || 'ພະນັກງານທັງໝົດ');
   const printedAt = () => dayjs().format('DD/MM/YYYY HH:mm');
   const currentLabel = narrowed ? filterLabel : undefined;
+  const employeeIdOf = (item: T) => employeeOf(item)._id;
+  // Headings count people, not lines (one person can have several bills).
+  const peopleIn = (items: T[]) => new Set(items.map(employeeIdOf)).size;
+  const people = [...new Map(everyone.map((item) => [employeeIdOf(item), employeeOf(item)])).values()];
 
   const exportSpec = (scope?: { sections: PrintSection[]; all: boolean }): SheetSpec => {
-    const rowCells = (emp: Employee, idx: number) => [
-      idx + 1,
-      emp.employeeCode || '-',
-      { value: fullName(emp), align: 'left' as const },
-      ...columns.map((c) => {
-        const v = c.value(emp);
-        return { ...(v.cell ?? { value: v.text }), ...(v.bold ? { bold: true } : {}), ...(v.color ? { color: v.color } : {}) };
-      }),
-    ];
+    const rowCells = (item: T, idx: number) => {
+      const emp = employeeOf(item);
+      return [
+        idx + 1,
+        emp.employeeCode || '-',
+        { value: fullName(emp), align: 'left' as const },
+        ...columns.map((c) => {
+          const v = c.value(item);
+          return { ...(v.cell ?? { value: v.text }), ...(c.text ? { align: 'left' as const } : {}), ...(v.bold ? { bold: true } : {}), ...(v.color ? { color: v.color } : {}) };
+        }),
+      ];
+    };
+    // Position by position, each under its ຕຳແໜ່ງ row, numbered down the list.
+    const positionRows = (items: T[]) => {
+      let n = 0;
+      return groupByPosition(items, employeeOf).flatMap((g) => [
+        { section: positionHeading(g.name, peopleIn(g.items)), level: 2 as const },
+        ...g.items.map((item) => rowCells(item, n++)),
+      ]);
+    };
+    const groups = scope ? groupBySection(scope.sections, everyone, employeeIdOf) : null;
+    const exported = groups ? groups.flatMap((g) => g.items) : shown;
     return {
       fileName,
       sheetName: name,
@@ -155,12 +189,10 @@ export function useSummaryOutput({
         { header: 'ຊື່', width: 28 },
         ...columns.map((c) => ({ header: c.header, width: c.sheetWidth })),
       ],
-      rows: scope
-        ? groupBySection(scope.sections, everyone, (e) => e._id).flatMap(({ section, items }) => [
-            { section: sectionHeading(section, items.length) },
-            ...positionRows(items, (e) => e, rowCells),
-          ])
-        : positionRows(shown, (e) => e, rowCells),
+      rows: groups
+        ? groups.flatMap(({ section, items }) => [{ section: sectionHeading(section, peopleIn(items)) }, ...positionRows(items)])
+        : positionRows(shown),
+      ...(totals ? { totals: ['', '', 'ລວມ', ...totals(exported).map((v) => (v ? { ...(v.cell ?? { value: v.text }), bold: true } : ''))] } : {}),
     };
   };
 
@@ -184,7 +216,7 @@ export function useSummaryOutput({
     ? printJob.map((section) => ({
         key: section.key,
         title: titleOf(`${section.departmentName}${positionsNote(section)}`),
-        rows: groupBySection([section], everyone, (e) => e._id)[0]?.items ?? [],
+        rows: groupBySection([section], everyone, employeeIdOf)[0]?.items ?? [],
       }))
     : [{ key: 'shown', title: shownTitle, rows: shown }];
   const totalColumns = 3 + columns.length;
@@ -265,24 +297,25 @@ export function useSummaryOutput({
                 </tr>
               </thead>
               <tbody>
-                {groupByPosition(block.rows, (e) => e).map((group) => (
+                {groupByPosition(block.rows, employeeOf).map((group) => (
                   <Fragment key={group.key}>
                     <tr className="print-position-row">
                       <td colSpan={totalColumns} style={PRINT_POSITION_ROW}>
-                        {positionHeading(group.name, group.items.length)}
+                        {positionHeading(group.name, peopleIn(group.items))}
                       </td>
                     </tr>
-                    {group.items.map((emp) => {
+                    {group.items.map((item) => {
                       const idx = n++;
+                      const emp = employeeOf(item);
                       return (
-                        <tr key={emp._id}>
+                        <tr key={keyOf(item)}>
                           <td style={PRINT_TD}>{idx + 1}</td>
                           <td style={PRINT_TD}>{emp.employeeCode || '-'}</td>
                           <td style={{ ...PRINT_TD, textAlign: 'left' }}>{fullName(emp)}</td>
                           {columns.map((c) => {
-                            const v = c.value(emp);
+                            const v = c.value(item);
                             return (
-                              <td key={c.header} style={{ ...PRINT_TD, ...(v.bold ? { fontWeight: 700 } : {}), ...(v.color ? { color: v.color } : {}) }}>
+                              <td key={c.header} style={{ ...(c.text ? PRINT_TEXT_TD : PRINT_TD), ...(v.bold ? { fontWeight: 700 } : {}), ...(v.color ? { color: v.color } : {}) }}>
                                 {v.text}
                               </td>
                             );
@@ -292,6 +325,18 @@ export function useSummaryOutput({
                     })}
                   </Fragment>
                 ))}
+                {totals && block.rows.length > 0 && (
+                  <tr className="print-total-row">
+                    <td colSpan={3} style={PRINT_TOTAL}>
+                      ລວມ
+                    </td>
+                    {totals(block.rows).map((v, i) => (
+                      <td key={columns[i]?.header ?? i} style={PRINT_TOTAL}>
+                        {v?.text ?? ''}
+                      </td>
+                    ))}
+                  </tr>
+                )}
               </tbody>
             </table>
 
@@ -317,7 +362,7 @@ export function useSummaryOutput({
         allNote="ມີແຖວແບ່ງແຕ່ລະພະແນກ"
         className="export-picker"
         onCancel={() => setExportFormat(null)}
-        employees={everyone}
+        employees={people}
         initialDepartment={departmentFilter}
         initialPosition={positionFilter}
         currentLabel={currentLabel}
@@ -336,7 +381,7 @@ export function useSummaryOutput({
       <PrintPickerModal
         open={printPickerOpen}
         onCancel={() => setPrintPickerOpen(false)}
-        employees={everyone}
+        employees={people}
         initialDepartment={departmentFilter}
         initialPosition={positionFilter}
         currentLabel={currentLabel}
