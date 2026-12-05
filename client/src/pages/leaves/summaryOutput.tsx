@@ -114,6 +114,8 @@ export function useSummaryOutput<T = Employee>({
   keyOf = ownId,
   codeOf,
   totals,
+  combinedPrint,
+  nameWidth = 210,
 }: {
   // Class prefix for this page's print rules, e.g. 'leave-summary'.
   prefix: string;
@@ -145,8 +147,15 @@ export function useSummaryOutput<T = Employee>({
   // A closing ລວມ row: one value per column (null leaves it empty), worked out
   // from the lines printed or exported.
   totals?: (items: T[]) => (SummaryValue | null)[];
+  // ພິມ as one table — the departments picked together, no page per department
+  // and no ຕຳແໜ່ງ rows — its lines in this order (Excel / CSV stay grouped).
+  combinedPrint?: (a: T, b: T) => number;
+  // The print's ຊື່ column, px.
+  nameWidth?: number;
 }) {
   const [printPickerOpen, setPrintPickerOpen] = useState(false);
+  // Whether ພິມ was asked for every department (a combined print's title says ທັງໝົດ).
+  const [printAll, setPrintAll] = useState(false);
   const { job: printJob, print: printSections } = usePrintJob();
   const [exportFormat, setExportFormat] = useState<'excel' | 'csv' | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -221,14 +230,23 @@ export function useSummaryOutput<T = Employee>({
     }
   };
 
-  // What's on screen, or each department picked in ພິມ — each on new pages.
-  const printBlocks = printJob
-    ? printJob.map((section) => ({
-        key: section.key,
-        title: titleOf(`${section.departmentName}${positionsNote(section)}`),
-        rows: groupBySection([section], everyone, employeeIdOf)[0]?.items ?? [],
-      }))
-    : [{ key: 'shown', title: shownTitle, rows: shown }];
+  // What's on screen, or each department picked in ພິມ — each on new pages;
+  // or, combined, everything picked in one table.
+  const printBlocks = combinedPrint
+    ? [
+        {
+          key: 'combined',
+          title: printJob ? titleOf(pickedScope(printJob, printAll) || 'ພະນັກງານທັງໝົດ') : shownTitle,
+          rows: [...(printJob ? groupBySection(printJob, everyone, employeeIdOf).flatMap((g) => g.items) : shown)].sort(combinedPrint),
+        },
+      ]
+    : printJob
+      ? printJob.map((section) => ({
+          key: section.key,
+          title: titleOf(`${section.departmentName}${positionsNote(section)}`),
+          rows: groupBySection([section], everyone, employeeIdOf)[0]?.items ?? [],
+        }))
+      : [{ key: 'shown', title: shownTitle, rows: shown }];
   const totalColumns = 3 + printColumns.length;
 
   const buttons = (
@@ -276,7 +294,7 @@ export function useSummaryOutput<T = Employee>({
               <colgroup>
                 <col style={{ width: 34 }} />
                 <col style={{ width: 64 }} />
-                <col style={{ width: 210 }} />
+                <col style={{ width: nameWidth }} />
                 {printColumns.map(({ column: c }) => (
                   <col key={c.header} style={{ width: c.printWidth }} />
                 ))}
@@ -307,13 +325,15 @@ export function useSummaryOutput<T = Employee>({
                 </tr>
               </thead>
               <tbody>
-                {groupByPosition(block.rows, employeeOf).map((group) => (
+                {(combinedPrint ? [{ key: 'all', name: '', items: block.rows }] : groupByPosition(block.rows, employeeOf)).map((group) => (
                   <Fragment key={group.key}>
-                    <tr className="print-position-row">
-                      <td colSpan={totalColumns} style={PRINT_POSITION_ROW}>
-                        {positionHeading(group.name, peopleIn(group.items))}
-                      </td>
-                    </tr>
+                    {!combinedPrint && (
+                      <tr className="print-position-row">
+                        <td colSpan={totalColumns} style={PRINT_POSITION_ROW}>
+                          {positionHeading(group.name, peopleIn(group.items))}
+                        </td>
+                      </tr>
+                    )}
                     {group.items.map((item) => {
                       const idx = n++;
                       const emp = employeeOf(item);
@@ -402,8 +422,9 @@ export function useSummaryOutput<T = Employee>({
           setPrintPickerOpen(false);
           window.setTimeout(() => window.print(), 300);
         }}
-        onPrint={(sections) => {
+        onPrint={(sections, { all }) => {
           setPrintPickerOpen(false);
+          setPrintAll(all);
           printSections(sections);
         }}
       />

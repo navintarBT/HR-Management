@@ -300,6 +300,18 @@ type LeaveRow = Leave & { employee: Employee };
 const hasLeaveEmployee = (l: Leave): l is LeaveRow => !!l.employee && typeof l.employee === 'object';
 const daysValue = (n: number | null | undefined) => (n != null ? { text: `${n} ມື້`, cell: { value: n, numFmt: DAYS_FORMAT } } : { text: '-' });
 const leaveDays = (l: Leave) => dayjs(l.endDate).diff(dayjs(l.startDate), 'day') + 1;
+const nameOf = (v: unknown) => (v && typeof v === 'object' ? (v as { name?: string }).name ?? '' : '');
+// ຄົບ 1 ປີ (for this request's own dates, as its ປ / x1 were worked out) first,
+// then ຍັງບໍ່ຮອດ 1 ປີ, then anyone with no start date on file.
+const tenureRank = (l: LeaveRow) => (!l.employee.hireDate ? 2 : wasCompletedOneYearForRecord(l, l.employee.hireDate) ? 0 : 1);
+// ພິມ on ຈັດການຄໍາຂໍລາ: one table, those with a year's service together, then
+// those without — no headings between them (asked for 2026-12-06) — each by
+// department, position and the day the leave starts.
+const leavePrintOrder = (a: LeaveRow, b: LeaveRow) =>
+  tenureRank(a) - tenureRank(b) ||
+  nameOf(a.employee.department).localeCompare(nameOf(b.employee.department)) ||
+  nameOf(a.employee.position).localeCompare(nameOf(b.employee.position)) ||
+  dayjs(a.startDate).valueOf() - dayjs(b.startDate).valueOf();
 
 export const LeaveDetailList: React.FC = () => {
   const { data: identity } = useGetIdentity<Identity>();
@@ -528,6 +540,14 @@ export const LeaveDetailList: React.FC = () => {
   // print keeps the columns that fit an A4 page; the Excel / CSV has them all.
   const usedOf = (row: LeaveRow) => usedDaysByEmployee[row.employee._id] ?? 0;
   const outputColumns: SummaryColumn<LeaveRow>[] = [
+    // No ຕຳແໜ່ງ rows in this print (one table): who's where goes in a column.
+    {
+      header: 'ພະແນກ / ຕຳແໜ່ງ',
+      printWidth: 85,
+      sheetWidth: 26,
+      text: true,
+      value: (r) => ({ text: [nameOf(r.employee.department), nameOf(r.employee.position)].filter(Boolean).join(' / ') || '-' }),
+    },
     { header: 'ມື້ເລີ່ມວຽກ', printWidth: 0, sheetWidth: 13, printHidden: true, value: (r) => ({ text: r.employee.hireDate ? dayjs(r.employee.hireDate).format('DD/MM/YYYY') : '-' }) },
     {
       header: 'ອາຍຸການເຮັດວຽກ',
@@ -540,7 +560,7 @@ export const LeaveDetailList: React.FC = () => {
         return { text: full ? 'ຄົບ 1 ປີ' : 'ຍັງບໍ່ຮອດ 1 ປີ', color: full ? '#389E0D' : '#D48806' };
       },
     },
-    { header: 'ເຫດຜົນທີ່ລາ', printWidth: 100, sheetWidth: 26, text: true, value: (r) => ({ text: r.reason || '-' }) },
+    { header: 'ເຫດຜົນທີ່ລາ', printWidth: 95, sheetWidth: 26, text: true, value: (r) => ({ text: r.reason || '-' }) },
     {
       header: 'ວັນທີລາ',
       printWidth: 72,
@@ -576,7 +596,7 @@ export const LeaveDetailList: React.FC = () => {
     },
     {
       header: 'ຫມາຍເຫດ',
-      printWidth: 100,
+      printWidth: 95,
       sheetWidth: 34,
       text: true,
       value: (r) => ({ text: [formatRestDayOverlaps(r.restDayOverlaps), r.deductNote, r.recalcNote].filter(Boolean).join(' — ') || '-' }),
@@ -617,6 +637,8 @@ export const LeaveDetailList: React.FC = () => {
     // ລະຫັດ as this table shows it: the scanner ID.
     codeOf: (r) => r.employee.deviceUserId,
     totals: outputTotals,
+    combinedPrint: leavePrintOrder,
+    nameWidth: 135,
     departmentFilter,
     positionFilter,
     filterLabel: [departmentName && `ພະແນກ ${departmentName}`, positionName && `ຕຳແໜ່ງ ${positionName}`, search && `ຄົ້ນຫາ "${search}"`].filter(Boolean).join(' '),
