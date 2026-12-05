@@ -168,15 +168,46 @@ export const LeaveSummaryGrid: React.FC = () => {
   // ສົ່ງອອກ ທັງໝົດ and the chosen departments take.
   const everyone = useMemo(() => allEmployees.filter((emp) => !!monthSummaryByEmployee[emp._id]), [allEmployees, monthSummaryByEmployee]);
 
+  // Whether someone has a year's service, as of the end of the month shown —
+  // today, for this month (a past month by its own end, so it matches the
+  // ປ / x1 its leaves were worked out with).
+  const monthEnd = monthStart.endOf('month');
+  const tenureAsOf = monthEnd.isAfter(dayjs()) ? dayjs() : monthEnd;
+  const completedYear = (emp: Employee) => !!emp.hireDate && !dayjs(emp.hireDate).add(1, 'year').isAfter(tenureAsOf, 'day');
+  const tenureRankOf = (emp: Employee) => (!emp.hireDate ? 2 : completedYear(emp) ? 0 : 1);
+  // ພິມ: one table, those with a year's service together first, then those
+  // without (asked for 2026-12-06, as on ຈັດການຄໍາຂໍລາ) — each by department,
+  // position and code.
+  const summaryPrintOrder = (a: Employee, b: Employee) =>
+    tenureRankOf(a) - tenureRankOf(b) ||
+    nameOf(a.department).localeCompare(nameOf(b.department)) ||
+    nameOf(a.position).localeCompare(nameOf(b.position)) ||
+    (a.employeeCode ?? '').localeCompare(b.employeeCode ?? '', undefined, { numeric: true });
+
   // The table's figures for ພິມ / ສົ່ງອອກ: each as the page shows it, a
   // number (that still adds up) in Excel.
   const days = (n: number) => ({ text: `${n} ມື້`, cell: { value: n, numFmt: DAYS_FORMAT } });
   const outputColumns: SummaryColumn[] = [
+    // No ຕຳແໜ່ງ rows in this print (one table): who's where goes in a column.
+    {
+      header: 'ພະແນກ / ຕຳແໜ່ງ',
+      printWidth: 110,
+      sheetWidth: 26,
+      text: true,
+      value: (emp) => ({ text: [nameOf(emp.department), nameOf(emp.position)].filter(Boolean).join(' / ') || '-' }),
+    },
+    {
+      header: 'ອາຍຸການເຮັດວຽກ',
+      printWidth: 75,
+      sheetWidth: 15,
+      text: true,
+      value: (emp) => (!emp.hireDate ? { text: '-' } : completedYear(emp) ? { text: 'ຄົບ 1 ປີ', color: '#389E0D' } : { text: 'ຍັງບໍ່ຮອດ 1 ປີ', color: '#D48806' }),
+    },
     { header: 'ຈຳນວນຄັ້ງ', printWidth: 70, sheetWidth: 10, value: (emp) => { const n = monthSummaryByEmployee[emp._id]?.count ?? 0; return { text: String(n), cell: { value: n } }; } },
     { header: 'ລວມມື້ທີ່ລາ', printWidth: 80, sheetWidth: 12, value: (emp) => days(monthSummaryByEmployee[emp._id]?.rawDays ?? 0) },
     {
       header: 'ລວມມື້ທີ່ຕ້ອງຕັດເງີນ x1',
-      printWidth: 110,
+      printWidth: 80,
       sheetWidth: 16,
       value: (emp) => {
         const x1 = monthSummaryByEmployee[emp._id]?.x1 ?? 0;
@@ -186,7 +217,7 @@ export const LeaveSummaryGrid: React.FC = () => {
     { header: 'ລວມ ປ', printWidth: 70, sheetWidth: 10, value: (emp) => days(monthSummaryByEmployee[emp._id]?.x2 ?? 0) },
     {
       header: 'ລວມຈຳນວນເງິນທີ່ຕັດ',
-      printWidth: 110,
+      printWidth: 90,
       sheetWidth: 16,
       value: (emp) => {
         const money = monthSummaryByEmployee[emp._id]?.money ?? 0;
@@ -215,6 +246,8 @@ export const LeaveSummaryGrid: React.FC = () => {
     everyone,
     shown: employees,
     columns: outputColumns,
+    combinedPrint: summaryPrintOrder,
+    nameWidth: 150,
     filterLabel: search ? `ຄົ້ນຫາ "${search}"` : undefined,
     narrowed: !!search,
   });
