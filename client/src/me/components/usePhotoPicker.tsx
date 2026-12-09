@@ -8,12 +8,12 @@ export function usePhotoPicker(onPicked: (photo: PreparedPhoto) => void, onError
   const cameraInput = useRef<HTMLInputElement>(null);
   const galleryInput = useRef<HTMLInputElement>(null);
 
-  const handle = async (input: HTMLInputElement | null) => {
+  const handle = async (input: HTMLInputElement | null, fromGallery: boolean) => {
     const file = input?.files?.[0];
     if (input) input.value = '';
     if (!file) return;
     try {
-      onPicked(await preparePickedFile(file));
+      onPicked(await preparePickedFile(file, fromGallery));
     } catch {
       onError('ເປີດຮູບນີ້ບໍ່ໄດ້ — ລອງຮູບອື່ນ');
     }
@@ -21,8 +21,8 @@ export function usePhotoPicker(onPicked: (photo: PreparedPhoto) => void, onError
 
   const inputs = (
     <>
-      <input ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => void handle(e.currentTarget)} />
-      <input ref={galleryInput} type="file" accept="image/*" className="hidden" onChange={(e) => void handle(e.currentTarget)} />
+      <input ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => void handle(e.currentTarget, false)} />
+      <input ref={galleryInput} type="file" accept="image/*" className="hidden" onChange={(e) => void handle(e.currentTarget, true)} />
     </>
   );
 

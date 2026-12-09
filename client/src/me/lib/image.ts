@@ -9,7 +9,14 @@ export interface PreparedPhoto {
   thumb: Blob;
   previewUrl: string;
   takenAt: string;
+  // From the gallery with a file time of about now: some phones (an iPhone)
+  // give the moment it was picked, not taken — so the time says nothing about
+  // which day the photo is of.
+  timeUnsure?: boolean;
 }
+
+// A gallery file whose time is this close to now may carry the time it was picked.
+const PICKED_JUST_NOW_MS = 2 * 60e3;
 
 function toBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
   return new Promise((resolve, reject) =>
@@ -39,10 +46,12 @@ export function captureFrame(video: HTMLVideoElement) {
 
 // A photo from the phone's own camera app or its gallery. The file's time is
 // the best guess at when it was taken.
-export async function preparePickedFile(file: File) {
+export async function preparePickedFile(file: File, fromGallery = false) {
   const bitmap = await createImageBitmap(file);
   try {
-    return await prepare(bitmap, bitmap.width, bitmap.height, new Date(file.lastModified || Date.now()));
+    const prepared = await prepare(bitmap, bitmap.width, bitmap.height, new Date(file.lastModified || Date.now()));
+    const pickedJustNow = !file.lastModified || Math.abs(Date.now() - file.lastModified) < PICKED_JUST_NOW_MS;
+    return fromGallery && pickedJustNow ? { ...prepared, timeUnsure: true } : prepared;
   } finally {
     bitmap.close();
   }

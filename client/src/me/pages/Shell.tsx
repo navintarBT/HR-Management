@@ -21,13 +21,13 @@ import {
 import { camera, cameraOutline, cloudUploadOutline, ellipsisVertical, imagesOutline, logOutOutline, saveOutline, timeOutline, time, trashOutline } from 'ionicons/icons';
 import dayjs from 'dayjs';
 import { signOut, type MeUser } from '../api';
-import { flushQueue, getToday, hold, isDue, isMine, listEvidence, release, sendingId, type Evidence, type Kind } from '../lib/evidence';
+import { flushQueue, getMonth, getToday, hold, isDue, isMine, listEvidence, release, sendingId, type Evidence, type Kind, type MonthHistory } from '../lib/evidence';
 import { enqueue, newPhotoId, onQueueChanged, patchQueued, queuedPhotos, removeQueued, requestBackgroundSend, type QueuedPhoto } from '../lib/queue';
 import { connection as connectionNow, useConnection } from '../lib/connection';
 import { keepToday, keptToday, nextKind, save, shiftDayOf, shiftNow, withSent } from '../lib/shift';
 import type { PreparedPhoto } from '../lib/image';
 import { autoSaveEnabled, setAutoSave } from '../lib/device';
-import { KIND_LABEL } from '../lib/dates';
+import { KIND_LABEL, NIGHT_RANGE, shiftRangeLabel } from '../lib/dates';
 import { CameraView } from './CameraView';
 import { HistoryView } from './HistoryView';
 import { ConnectionBar } from '../components/ConnectionBar';
@@ -66,6 +66,10 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
   // What the server last said about the shift in progress, kept on the phone.
   const [kept, setKept] = useState(() => keptToday(owner));
   const [evidence, setEvidence] = useState<Evidence[] | null>(null);
+  // ປະຫວັດ's month, and its days (null while it loads).
+  const [historyMonth, setHistoryMonth] = useState(() => (keptToday(owner)?.date ?? dayjs().format('YYYY-MM-DD')).slice(0, 7));
+  const historyMonthRef = useRef(historyMonth);
+  const [monthData, setMonthData] = useState<MonthHistory | null>(null);
   const [queued, setQueued] = useState<QueuedPhoto[]>([]);
   const [sending, setSending] = useState<string | null>(null);
   const [review, setReview] = useState<ReviewPhoto | null>(null);
@@ -89,7 +93,24 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
   );
 
   const refreshToday = useCallback(() => getToday().then((t) => setKept(keepToday(owner, t))).catch(() => undefined), [owner]);
-  const refreshHistory = useCallback(() => listEvidence().then(setEvidence).catch(() => undefined), []);
+  const loadMonth = useCallback(
+    () =>
+      getMonth(historyMonthRef.current)
+        // An answer for a month no longer on screen is dropped.
+        .then((m) => m.month === historyMonthRef.current && setMonthData(m))
+        .catch(() => undefined),
+    []
+  );
+  const refreshHistory = useCallback(
+    () => Promise.all([listEvidence().then(setEvidence).catch(() => undefined), loadMonth()]).then(() => undefined),
+    [loadMonth]
+  );
+  const showMonth = (month: string) => {
+    historyMonthRef.current = month;
+    setHistoryMonth(month);
+    setMonthData(null);
+    void loadMonth();
+  };
   const refreshQueue = useCallback(
     () =>
       queuedPhotos().then((all) => {
@@ -174,6 +195,21 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
   const now = useMemo(() => shiftNow(kept, queued.filter((q) => q.id !== review?.id)), [kept, queued, review, tick]);
   const currentDay = now?.date ?? dayjs().format('YYYY-MM-DD');
 
+  // A shift-day's hours, when known — the one in progress, or a day of the
+  // month on show in ປະຫວັດ: "18:00 → 06:00 ມື້ຖັດໄປ".
+  const shiftOf = (date: string) => {
+    if (now && date === now.date) return now.shift ? shiftRangeLabel(now.shift) : now.night ? NIGHT_RANGE : null;
+    const day = monthData?.days.find((d) => d.date === date);
+    return day?.shift ? shiftRangeLabel(day.shift) : null;
+  };
+  const dayOfTime = (at: string) => shiftDayOf(now, at);
+  // In or out for a photo of an earlier day, by its time against that day's
+  // shift — when the month on show knows it.
+  const kindOn = (date: string, at: string): Kind | null => {
+    const shift = monthData?.days.find((d) => d.date === date)?.shift;
+    return shift ? nextKind({ date, shift, night: false, in: null, out: null, storageFull: false }, at) : null;
+  };
+
   const slotTaken = (date: string, kind: Kind) => {
     if (now && date === now.date) return !!now[kind];
     return !!evidence?.some((e) => e.date === date && e.kind === kind) || queued.some((q) => q.id !== review?.id && q.date === date && q.kind === kind && !q.editId);
@@ -196,6 +232,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
       owner,
       draft: true,
       takenAt: photo.takenAt,
+      ...(photo.timeUnsure ? { timeUnsure: true } : {}),
       photo: photo.photo,
       thumb: photo.thumb,
       editId: place.editId,
@@ -203,7 +240,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
       ...(unplaced ? {} : { date: place.date, kind: place.kind }),
       ...(autoSend ? { sendAfter: Date.now() + AUTO_SEND_MS } : {}),
     }).then(requestBackgroundSend);
-    setReview({ id, photo: photo.photo, previewUrl: photo.previewUrl, takenAt: photo.takenAt, ...place, autoSend, unplaced });
+    setReview({ id, photo: photo.photo, previewUrl: photo.previewUrl, takenAt: photo.takenAt, timeUnsure: photo.timeUnsure, ...place, autoSend, unplaced });
   };
 
   const endReview = (r: ReviewPhoto) => {
@@ -257,7 +294,12 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
       // (never later than the current one), in or out by its time.
       const takenDay = shiftDayOf(now, photo.takenAt);
       const date = t.date ?? (takenDay < currentDay ? takenDay : currentDay);
-      const kind = t.chosen && t.kind ? t.kind : date === currentDay ? nextKind(now, photo.takenAt) : t.kind ?? 'in';
+      const kind =
+        t.chosen && t.kind
+          ? t.kind
+          : date === currentDay
+            ? nextKind(now, photo.takenAt)
+            : t.kind ?? (photo.timeUnsure ? null : kindOn(date, photo.takenAt)) ?? 'in';
       startReview(photo, { date, kind, editId: t.editId, chosen: t.chosen }, false);
     },
     (message) => void notify(message, 'danger')
@@ -296,6 +338,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
       chosen: item.chosen,
       autoSend: false,
       unplaced: !item.date && !item.kind && !item.error,
+      timeUnsure: item.timeUnsure,
     });
   };
   const sendDraft = (item: QueuedPhoto) =>
@@ -432,7 +475,10 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
           </div>
         ) : (
           <HistoryView
-            evidence={evidence}
+            month={monthData}
+            monthKey={historyMonth}
+            maxMonth={currentDay.slice(0, 7)}
+            onMonth={showMonth}
             queued={mine}
             sending={sending}
             online={connection === 'online'}
@@ -463,6 +509,8 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
         review={review}
         connection={connection}
         maxDate={currentDay}
+        dayOfTime={dayOfTime}
+        shiftOf={shiftOf}
         employeeCode={employee?.employeeCode}
         slotTaken={slotTaken}
         onSend={sendReview}
@@ -478,6 +526,7 @@ export const Shell: React.FC<{ user: MeUser }> = ({ user }) => {
       <EvidenceDetailModal
         evidence={detail}
         maxDate={currentDay}
+        shiftOf={shiftOf}
         employeeCode={employee?.employeeCode}
         onClose={() => setDetail(null)}
         onReplacePhoto={(e) => chooseSource({ date: e.date, kind: e.kind, editId: e._id }, 'ປ່ຽນຮູບ')}

@@ -3,11 +3,19 @@ import { IonButton, IonButtons, IonDatetime, IonIcon, IonModal, IonTitle, IonToo
 import { calendarOutline } from 'ionicons/icons';
 import { shiftDayLabel } from '../lib/dates';
 
-// Which shift-day a photo belongs to — shown in Lao, changed on a calendar
-// (nothing after `max`, the current shift-day).
-export const DayPicker: React.FC<{ value: string; max: string; onChange: (date: string) => void }> = ({ value, max, onChange }) => {
+// Which shift-day a photo belongs to — shown in Lao with the shift's hours
+// when known ("18:00 → 06:00 ມື້ຖັດໄປ"), changed on a calendar (nothing after
+// `max`, the current shift-day).
+export const DayPicker: React.FC<{ value: string; max: string; shiftOf?: (date: string) => string | null; onChange: (date: string) => void }> = ({
+  value,
+  max,
+  shiftOf,
+  onChange,
+}) => {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(value);
+  const hours = shiftOf?.(value);
+  const draftHours = shiftOf?.(draft);
 
   return (
     <>
@@ -22,6 +30,11 @@ export const DayPicker: React.FC<{ value: string; max: string; onChange: (date: 
         <div>
           <div className="text-xs text-stone-500">ກະວັນທີ</div>
           <div className="font-semibold">{shiftDayLabel(value)}</div>
+          {hours && (
+            <div className="text-xs text-stone-500" data-day-hours>
+              {hours}
+            </div>
+          )}
         </div>
         <span className="inline-flex items-center gap-1 rounded-full bg-wine-50 px-3 py-1.5 text-sm font-medium text-wine-700">
           <IonIcon icon={calendarOutline} /> ປ່ຽນວັນ
@@ -61,7 +74,10 @@ export const DayPicker: React.FC<{ value: string; max: string; onChange: (date: 
               }}
             />
           </div>
-          <div className="pb-4 text-center text-sm text-stone-500">{shiftDayLabel(draft)}</div>
+          <div className="pb-4 text-center text-sm text-stone-500">
+            {shiftDayLabel(draft)}
+            {draftHours ? ` · ${draftHours}` : ''}
+          </div>
         </IonContent>
       </IonModal>
     </>

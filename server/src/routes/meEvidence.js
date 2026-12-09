@@ -3,6 +3,11 @@ const multer = require('multer');
 const mongoose = require('mongoose');
 const ScanEvidence = require('../models/ScanEvidence');
 const EvidencePhoto = require('../models/EvidencePhoto');
+const Employee = require('../models/Employee');
+const AttendanceDaily = require('../models/AttendanceDaily');
+const Shift = require('../models/Shift');
+const Leave = require('../models/Leave');
+const { loadRestDaySchedules, restDaysOn } = require('../utils/restDaySchedule');
 const { authenticate } = require('../middleware/auth');
 const { resolveShiftDateKey, resolveShiftWindow, toDateKey } = require('../utils/attendanceProcessor');
 const { sha256, isJpeg, storageState, storageChanged, serializeEvidence } = require('../utils/evidence');
@@ -147,6 +152,60 @@ router.get('/evidence/today', authenticate, async (req, res, next) => {
       out: slot('out'),
       storageFull: storage.full,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ປະຫວັດ by month (asked for 2026-12-09): every shift-day of `month` from its
+// 1st (or the day they started) up to the one in progress — with a photo or
+// not, so a missing one can be added straight from its empty slot — newest
+// first. Each day says what the app can't know by itself: that day's scans,
+// whether it was their day off or leave, and the shift it was judged by.
+router.get('/evidence/month', authenticate, async (req, res, next) => {
+  try {
+    const employeeId = ownEmployeeId(req, res);
+    if (!employeeId) return;
+    const currentDay = await resolveShiftDateKey(employeeId, new Date());
+    const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : currentDay.slice(0, 7);
+    const employee = await Employee.findById(employeeId, 'hireDate defaultRestDay').lean();
+    const monthEnd = toDateKey(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0));
+    const hired = employee?.hireDate ? toDateKey(employee.hireDate) : null;
+    const from = hired && hired > `${month}-01` ? hired : `${month}-01`;
+    const to = monthEnd < currentDay ? monthEnd : currentDay;
+    if (from > to) return res.json({ month, currentDay, days: [] });
+    const [rows, dailies, overrides, leaves, schedules] = await Promise.all([
+      ScanEvidence.find({ employee: employeeId, date: { $gte: from, $lte: to } }),
+      AttendanceDaily.find({ employee: employeeId, date: { $gte: from, $lte: to } }, 'date status firstIn lastOut shiftStart shiftEnd').lean(),
+      Shift.find({ employee: employeeId, date: { $gte: from, $lte: to }, status: { $in: ['scheduled', 'rest', 'swapped'] } }, 'date status').lean(),
+      Leave.find({ employee: employeeId, status: 'approved', startDate: { $lte: new Date(`${to}T23:59:59.999`) }, endDate: { $gte: new Date(`${from}T00:00:00`) } }, 'startDate endDate').lean(),
+      loadRestDaySchedules([employeeId], from, to),
+    ]);
+    const dailyOf = new Map(dailies.map((d) => [d.date, d]));
+    const overrideOf = new Map(overrides.map((o) => [o.date, o.status]));
+    const restRows = schedules.get(String(employeeId));
+    const days = [];
+    for (let d = to; d >= from; d = toDateKey(new Date(new Date(`${d}T00:00:00`).getTime() - 12 * 3600e3))) {
+      const daily = dailyOf.get(d);
+      const override = overrideOf.get(d);
+      const rest = override === 'rest' || override === 'swapped' || (!override && restDaysOn(restRows, employee?.defaultRestDay, d).includes(new Date(`${d}T00:00:00`).getDay()));
+      const slot = (kind) => {
+        const row = rows.find((r) => r.date === d && r.kind === kind);
+        return row ? serializeEvidence(row) : null;
+      };
+      days.push({
+        date: d,
+        in: slot('in'),
+        out: slot('out'),
+        status: daily?.status ?? null,
+        shift: daily?.shiftStart && daily?.shiftEnd ? { start: daily.shiftStart, end: daily.shiftEnd } : null,
+        firstIn: daily?.firstIn ?? null,
+        lastOut: daily?.lastOut ?? null,
+        rest,
+        leave: daily?.status === 'leave' || leaves.some((l) => toDateKey(l.startDate) <= d && toDateKey(l.endDate) >= d),
+      });
+    }
+    res.json({ month, currentDay, days });
   } catch (err) {
     next(err);
   }

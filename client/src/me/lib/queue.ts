@@ -21,6 +21,8 @@ export interface QueuedPhoto {
   // sent it anyway (the server keeps back one far apart from it otherwise).
   replace?: boolean;
   takenAt: string;
+  // `takenAt` may be when it was picked from the gallery (lib/image.ts).
+  timeUnsure?: boolean;
   note?: string;
   photo: Blob;
   thumb: Blob;

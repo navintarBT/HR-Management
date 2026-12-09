@@ -4,7 +4,7 @@ import { cameraOutline, cameraReverseOutline, checkmarkCircle, cloudUploadOutlin
 import { captureFrame, type PreparedPhoto } from '../lib/image';
 import type { Kind } from '../lib/evidence';
 import { nextKind, type ShiftNow, type SlotNow } from '../lib/shift';
-import { KIND_LABEL, shiftDayLabel, timeLabel } from '../lib/dates';
+import { KIND_LABEL, NIGHT_RANGE, shiftDayLabel, shiftRangeLabel, timeOnDay } from '../lib/dates';
 import { autoSaveEnabled, isIOS, photoFileName, saveToDevice } from '../lib/device';
 
 type CameraState = 'starting' | 'live' | 'unavailable';
@@ -23,7 +23,7 @@ interface Props {
   openGallery: () => void;
 }
 
-const Slot: React.FC<{ label: string; slot: SlotNow | null; next: boolean }> = ({ label, slot, next }) => (
+const Slot: React.FC<{ label: string; slot: SlotNow | null; next: boolean; day: string }> = ({ label, slot, next, day }) => (
   <div
     data-slot={slot ? (slot.waiting ? 'waiting' : 'sent') : 'empty'}
     className={`flex flex-1 items-center gap-2 rounded-2xl px-3 py-2 ${
@@ -40,7 +40,7 @@ const Slot: React.FC<{ label: string; slot: SlotNow | null; next: boolean }> = (
     <div className="leading-tight">
       <div className="text-sm font-semibold">{label}</div>
       <div className="text-xs">
-        {slot ? `${slot.waiting ? 'ລໍຖ້າສົ່ງ' : 'ສົ່ງແລ້ວ'} ${timeLabel(slot.takenAt)}` : next ? 'ຮູບຕໍ່ໄປ' : 'ຍັງບໍ່ມີ'}
+        {slot ? `${slot.waiting ? 'ລໍຖ້າສົ່ງ' : 'ສົ່ງແລ້ວ'} ${timeOnDay(slot.takenAt, day)}` : next ? 'ຮູບຕໍ່ໄປ' : 'ຍັງບໍ່ມີ'}
       </div>
     </div>
   </div>
@@ -145,13 +145,13 @@ export const CameraView: React.FC<Props> = ({ active, now, loading, currentDay, 
     <div className="flex h-full flex-col md:items-center md:gap-4 md:overflow-y-auto md:p-6">
       <div className="w-full px-4 pt-3 md:max-w-lg md:px-0 md:pt-0">
         <div className="rounded-3xl bg-white p-3 shadow-sm ring-1 ring-stone-100">
-          <div className="mb-2 flex items-baseline justify-between px-1">
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 px-1">
             <div className="font-semibold">{now ? `ກະ ${shiftDayLabel(now.date)}` : loading ? 'ກຳລັງໂຫຼດ…' : 'ຍັງບໍ່ຮູ້ກະ (ບໍ່ມີເນັດ)'}</div>
-            <div className="text-sm text-stone-500">{now?.shift ? `${now.shift.start} – ${now.shift.end}` : now?.night ? 'ກາງຄືນ · ນັບແຕ່ 12:00' : now ? 'ບໍ່ມີກະປະຈຳ' : ''}</div>
+            <div className="text-sm text-stone-500">{now?.shift ? shiftRangeLabel(now.shift) : now?.night ? `ກາງຄືນ · ${NIGHT_RANGE}` : now ? 'ບໍ່ມີກະປະຈຳ' : ''}</div>
           </div>
           <div className="flex gap-2">
-            <Slot label={KIND_LABEL.in} slot={now?.in ?? null} next={kind === 'in'} />
-            <Slot label={KIND_LABEL.out} slot={now?.out ?? null} next={kind === 'out' && !now?.out} />
+            <Slot label={KIND_LABEL.in} slot={now?.in ?? null} next={kind === 'in'} day={now?.date ?? currentDay} />
+            <Slot label={KIND_LABEL.out} slot={now?.out ?? null} next={kind === 'out' && !now?.out} day={now?.date ?? currentDay} />
           </div>
           {now?.storageFull && (
             <div className="mt-2 flex items-center gap-2 rounded-2xl bg-red-50 px-3 py-2 text-sm text-red-700">

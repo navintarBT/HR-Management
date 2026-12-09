@@ -306,6 +306,11 @@ export const OvertimeSummaryGrid: React.FC = () => {
 type OvertimeRow = Overtime & { employee: Employee };
 const hasOtEmployee = (ot: Overtime): ot is OvertimeRow => !!ot.employee && typeof ot.employee === 'object';
 const isFullDay = (ot: Overtime) => ot.startTime === '00:00' && ot.endTime === '00:00';
+// One entry's ລວມຊົ່ວໂມງ: 24 hours (a whole day, the most an entry has) reads
+// "1 ມື້" rather than "24 ຊມ." (asked for 2026-12-09).
+const otHoursText = (hours: number) => (hours >= 24 ? '1 ມື້' : `${hours} ຊມ.`);
+// The same in Excel, where the cell stays a number of hours.
+const OT_HOURS_FORMAT = '[>=24]"1 ມື້";General" ຊມ."';
 
 // ພິມ / ສົ່ງອອກ on ຈັດການ OT (2026-12-05): a line per entry as the table shows it.
 const OT_OUTPUT_COLUMNS: SummaryColumn<OvertimeRow>[] = [
@@ -317,7 +322,7 @@ const OT_OUTPUT_COLUMNS: SummaryColumn<OvertimeRow>[] = [
     sheetWidth: 12,
     value: (ot) => {
       const h = computeHours(ot.startTime, ot.endTime);
-      return { text: `${h} ຊມ.`, cell: { value: h, numFmt: 'General" ຊມ."' } };
+      return { text: otHoursText(h), cell: { value: h, numFmt: OT_HOURS_FORMAT } };
     },
   },
   { header: 'ເຫດຜົນ', printWidth: 170, sheetWidth: 30, text: true, value: (ot) => ({ text: ot.reason || '-' }) },
@@ -559,7 +564,7 @@ export const OvertimeDetailList: React.FC = () => {
         <Table.Column
           title="ລວມຊົ່ວໂມງ"
           width={110}
-          render={(_, record: Overtime) => `${computeHours(record.startTime, record.endTime)} ຊມ.`}
+          render={(_, record: Overtime) => otHoursText(computeHours(record.startTime, record.endTime))}
         />
         <Table.Column title="ເຫດຜົນ" dataIndex="reason" width={180} ellipsis />
         <Table.Column title="ຜູ້ອະນຸມັດ" width={150} render={(_, record: Overtime) => employeeName(record.approver as Employee)} />

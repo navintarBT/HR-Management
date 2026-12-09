@@ -37,7 +37,29 @@ export const imageSrc = (path: string) => `${API_URL}${path}`;
 const READ_TIMEOUT = 20000;
 const UPLOAD_TIMEOUT = 60000;
 
+// One shift-day of ປະຫວັດ's month (server: GET /me/evidence/month): its two
+// photos (or none), the day's scans, and whether it was a day off or leave.
+export interface MonthDay {
+  date: string;
+  in: Evidence | null;
+  out: Evidence | null;
+  status: string | null;
+  // The shift the day was judged by.
+  shift: { start: string; end: string } | null;
+  firstIn: string | null;
+  lastOut: string | null;
+  rest: boolean;
+  leave: boolean;
+}
+export interface MonthHistory {
+  month: string;
+  currentDay: string;
+  days: MonthDay[];
+}
+
 export const getToday = () => meApi.get<Today>('/me/evidence/today', { timeout: READ_TIMEOUT }).then((r) => r.data);
+export const getMonth = (month: string) =>
+  meApi.get<MonthHistory>('/me/evidence/month', { params: { month }, timeout: READ_TIMEOUT }).then((r) => r.data);
 export const listEvidence = () => meApi.get<Evidence[]>('/me/evidence', { timeout: READ_TIMEOUT }).then((r) => r.data);
 export const updateEvidence = (id: string, fields: { date?: string; kind?: Kind; note?: string }) => {
   const form = new FormData();

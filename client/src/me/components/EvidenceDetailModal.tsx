@@ -24,6 +24,8 @@ import { DayPicker } from './DayPicker';
 interface Props {
   evidence: Evidence | null;
   maxDate: string;
+  // A shift-day's hours, when known (components/DayPicker.tsx).
+  shiftOf?: (date: string) => string | null;
   employeeCode?: string;
   onClose: () => void;
   onReplacePhoto: (evidence: Evidence) => void;
@@ -32,7 +34,7 @@ interface Props {
 
 // One photo, big — with when it was taken and sent, and everything that can
 // be changed about it: the photo itself, its shift-day, in/out, the note.
-export const EvidenceDetailModal: React.FC<Props> = ({ evidence, maxDate, employeeCode, onClose, onReplacePhoto, onSaved }) => {
+export const EvidenceDetailModal: React.FC<Props> = ({ evidence, maxDate, shiftOf, employeeCode, onClose, onReplacePhoto, onSaved }) => {
   const [date, setDate] = useState('');
   const [kind, setKind] = useState<Kind>('in');
   const [note, setNote] = useState('');
@@ -122,7 +124,7 @@ export const EvidenceDetailModal: React.FC<Props> = ({ evidence, maxDate, employ
                   <IonLabel>{KIND_LABEL.out}</IonLabel>
                 </IonSegmentButton>
               </IonSegment>
-              {date && <DayPicker value={date} max={maxDate} onChange={setDate} />}
+              {date && <DayPicker value={date} max={maxDate} shiftOf={shiftOf} onChange={setDate} />}
               <div className="rounded-2xl border border-stone-200 px-4 py-1">
                 <IonTextarea label="ໝາຍເຫດ" labelPlacement="stacked" autoGrow maxlength={500} value={note} onIonInput={(e) => setNote(String(e.detail.value ?? ''))} />
               </div>

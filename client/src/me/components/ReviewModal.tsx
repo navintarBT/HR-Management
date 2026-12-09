@@ -13,11 +13,12 @@ import {
   IonTitle,
   IonToolbar,
 } from '@ionic/react';
-import { close, cloudOffline, cloudUploadOutline, downloadOutline, refreshOutline, timeOutline } from 'ionicons/icons';
+import { alertCircleOutline, close, cloudOffline, cloudUploadOutline, downloadOutline, refreshOutline, timeOutline } from 'ionicons/icons';
+import dayjs from 'dayjs';
 import type { Kind } from '../lib/evidence';
 import type { Connection } from '../lib/connection';
 import { isIOS, photoFileName, saveToDevice } from '../lib/device';
-import { KIND_LABEL, timeLabel } from '../lib/dates';
+import { KIND_LABEL, dateKeyOf, shiftDayLabel, shortDateTime, timeLabel } from '../lib/dates';
 import { DayPicker } from './DayPicker';
 
 // A photo just taken or picked (already kept on the phone: lib/queue.ts).
@@ -41,6 +42,9 @@ export interface ReviewPhoto {
   // Nothing is known about the shift (first time opened without internet):
   // unless the person chooses, the server places it by its time.
   unplaced?: boolean;
+  // `takenAt` may be when it was picked from the gallery (lib/image.ts): it
+  // says nothing about which day the photo is of.
+  timeUnsure?: boolean;
 }
 
 export interface SendFields {
@@ -58,6 +62,10 @@ interface Props {
   connection: Connection;
   // The current shift-day — nothing later can be picked.
   maxDate: string;
+  // The shift-day a photo taken at this moment belongs to (lib/shift.ts shiftDayOf).
+  dayOfTime: (at: string) => string;
+  // A shift-day's hours, when known: "18:00 → 06:00 ມື້ຖັດໄປ".
+  shiftOf: (date: string) => string | null;
   employeeCode?: string;
   // Whether that shift already has a photo of that kind (sending replaces it).
   slotTaken: (date: string, kind: Kind) => boolean;
@@ -69,6 +77,11 @@ interface Props {
 }
 
 const AUTO_SEND_SECONDS = 10;
+// A shift-day this many days or more from the date the photo was taken can't
+// be the one it's of: a night's out is the day after, never two (asked for
+// 2026-12-09, after an out taken 01/12 05:57 went to 1 November by a tap on
+// the calendar).
+const FAR_OFF_DAYS = 2;
 
 // One look at the photo before it goes: which shift and in/out it's for
 // (filled in already), an optional note, one big button to send. A photo of
@@ -81,15 +94,43 @@ export const ReviewModal: React.FC<Props> = ({ review, ...rest }) => (
   </IonModal>
 );
 
-const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connection, maxDate, employeeCode, slotTaken, onSend, onRetake, onClose }) => {
+const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({
+  review,
+  connection,
+  maxDate,
+  dayOfTime,
+  shiftOf,
+  employeeCode,
+  slotTaken,
+  onSend,
+  onRetake,
+  onClose,
+}) => {
   const [date, setDate] = useState(review.date);
   const [kind, setKind] = useState<Kind>(review.kind);
   const [note, setNote] = useState(review.note ?? '');
   const [noteOpen, setNoteOpen] = useState(!!review.note);
   const [chosen, setChosen] = useState(!!review.chosen);
   const [left, setLeft] = useState<number | null>(review.autoSend ? AUTO_SEND_SECONDS : null);
+  // "Are you sure?" on screen, for a day far from when the photo was taken.
+  const [checking, setChecking] = useState(false);
 
   const replaces = !review.editId && slotTaken(date, kind);
+  // The day the photo goes to, against when it was taken.
+  const placed = !(review.unplaced && !chosen);
+  const knownTime = placed && !review.timeUnsure;
+  const takenDay = dateKeyOf(review.takenAt);
+  const byTime = dayOfTime(review.takenAt);
+  const farOff = knownTime && Math.abs(dayjs(date).diff(dayjs(takenDay), 'day')) >= FAR_OFF_DAYS;
+  // Not far off, but not the shift its time belongs to either (a night's out
+  // put on the date it was taken): said, with a way back — not stopped.
+  const otherThanTime = knownTime && !farOff && date !== byTime && byTime <= maxDate;
+  // On the shift its time belongs to, taken after midnight: said why.
+  const afterMidnight = knownTime && !farOff && date === byTime && takenDay !== date;
+  const hoursOf = (d: string) => {
+    const hours = shiftOf(d);
+    return hours ? ` (${hours})` : '';
+  };
   // `tapped`: by the employee, with the sheet in front of them — not the
   // countdown or leaving the app.
   const fields = (tapped: boolean): SendFields => ({
@@ -100,8 +141,16 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
   });
   // Once only: the button, the countdown and leaving the app can come together.
   const sent = useRef(false);
-  const send = (tapped = false) => {
+  // `sure`: the employee saw the day doesn't fit the photo's time and sent it
+  // there anyway. Otherwise such a photo never goes by itself, and a tap first
+  // asks.
+  const send = (tapped = false, sure = false) => {
     if (sent.current) return;
+    if (farOff && !sure) {
+      setLeft(null);
+      if (tapped) setChecking(true);
+      return;
+    }
     sent.current = true;
     onSend(review, fields(tapped));
   };
@@ -132,8 +181,10 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
   const change = (apply: () => void) => {
     setLeft(null);
     setChosen(true);
+    setChecking(false);
     apply();
   };
+  const toTimeDay = () => change(() => setDate(byTime));
 
   const backdated = date < maxDate;
 
@@ -162,7 +213,7 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
           </div>
           <div className="flex items-center justify-between text-sm text-stone-500">
             <span className="inline-flex items-center gap-1">
-              <IonIcon icon={timeOutline} /> ຖ່າຍເວລາ {timeLabel(review.takenAt)}
+              <IonIcon icon={timeOutline} /> ຖ່າຍ {shortDateTime(review.takenAt)}
             </span>
             <button
               type="button"
@@ -185,7 +236,25 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
             </IonSegmentButton>
           </IonSegment>
 
-          <DayPicker value={date || maxDate} max={maxDate} onChange={(d) => change(() => setDate(d))} />
+          <DayPicker value={date || maxDate} max={maxDate} shiftOf={shiftOf} onChange={(d) => change(() => setDate(d))} />
+
+          {afterMidnight && (
+            <div className="rounded-2xl bg-sky-50 px-4 py-3 text-sm text-sky-900" data-taken-note>
+              ຖ່າຍ {shortDateTime(review.takenAt)} → ເປັນຮູບ{KIND_LABEL[kind]}ຂອງກະວັນທີ {shiftDayLabel(date)}
+              {hoursOf(date)}
+            </div>
+          )}
+          {otherThanTime && (
+            <div className="space-y-2 rounded-2xl bg-sky-50 px-4 py-3 text-sm text-sky-900" data-time-hint>
+              <div>
+                ຖ່າຍ {shortDateTime(review.takenAt)} — ຕາມເວລາຖ່າຍ ເປັນຂອງກະວັນທີ {shiftDayLabel(byTime)}
+                {hoursOf(byTime)}
+              </div>
+              <button type="button" className="font-semibold text-sky-800 underline" onClick={toTimeDay}>
+                ປ່ຽນເປັນກະວັນທີ {shiftDayLabel(byTime)}
+              </button>
+            </div>
+          )}
 
           {connection !== 'online' && (
             <div className="flex items-start gap-2 rounded-2xl bg-stone-800 px-4 py-3 text-sm text-white">
@@ -194,9 +263,14 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
             </div>
           )}
 
-          {(backdated || replaces || (review.unplaced && !chosen)) && (
+          {(backdated || replaces || farOff || (review.unplaced && !chosen)) && (
             <div className="space-y-1 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-800">
               {review.unplaced && !chosen && <div>• ຍັງບໍ່ຮູ້ກະຂອງທ່ານ (ບໍ່ມີເນັດ) — ຖ້າບໍ່ເລືອກ ລະບົບຈະຈັດເຂົ້າກະຕາມເວລາຖ່າຍ</div>}
+              {farOff && (
+                <div data-far-off>
+                  • ຮູບນີ້ຖ່າຍວັນທີ {shortDateTime(review.takenAt)} — ຫ່າງຈາກກະວັນທີທີ່ເລືອກເກີນ 1 ມື້
+                </div>
+              )}
               {backdated && <div>• ອັບໂຫຼດຍ້ອນຫຼັງ — HR ຈະເຫັນວ່າສົ່ງຫຼັງວັນນັ້ນ</div>}
               {replaces && <div>• ກະນີ້ມີຮູບ{KIND_LABEL[kind]}ແລ້ວ — ຮູບນີ້ຈະແທນ (ຮູບເກົ່າຍັງເກັບໄວ້)</div>}
             </div>
@@ -227,6 +301,25 @@ const ReviewSheet: React.FC<Props & { review: ReviewPhoto }> = ({ review, connec
               <button type="button" className="font-semibold text-emerald-900 underline" onClick={() => setLeft(null)}>
                 ຢຸດ
               </button>
+            </div>
+          )}
+
+          {checking && farOff && (
+            <div className="space-y-3 rounded-2xl bg-amber-50 p-4 text-amber-900 ring-2 ring-amber-300" data-day-check>
+              <div className="flex items-center gap-2 font-semibold">
+                <IonIcon icon={alertCircleOutline} className="text-xl" /> ກວດວັນອີກເທື່ອ
+              </div>
+              <div className="text-sm">
+                ຮູບນີ້ຖ່າຍວັນ{shiftDayLabel(takenDay)} ເວລາ {timeLabel(review.takenAt)} ແຕ່ເລືອກກະວັນ{shiftDayLabel(date)} — ແນ່ໃຈບໍ?
+              </div>
+              {byTime <= maxDate && (
+                <IonButton expand="block" shape="round" onClick={toTimeDay} data-use-time-day>
+                  ໃສ່ກະວັນທີ {shiftDayLabel(byTime)} (ຕາມເວລາຖ່າຍ)
+                </IonButton>
+              )}
+              <IonButton expand="block" shape="round" fill="outline" color="medium" onClick={() => send(true, true)} data-send-anyway>
+                ແນ່ໃຈ — ສົ່ງເຂົ້າກະວັນທີ {shiftDayLabel(date)}
+              </IonButton>
             </div>
           )}
 
