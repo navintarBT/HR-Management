@@ -64,7 +64,12 @@ export type SummaryColumn<T = Employee> = {
   // In the Excel / CSV only — a wide table's lesser columns, so the print still
   // fits the A4 page.
   printHidden?: boolean;
+  // A column marked in colour — its header, every line and its ລວມ, in the
+  // print and the Excel (a CSV has no colours). ລວມຊົ່ວໂມງ on ຈັດການ OT,
+  // asked for 2026-12-09.
+  mark?: ColumnMark;
 };
+export type ColumnMark = { fill: string; header: string; color: string }; // #rrggbb
 
 const PRINT_TH: CSSProperties = {
   border: '1px solid #999',
@@ -182,7 +187,13 @@ export function useSummaryOutput<T = Employee>({
         { value: fullName(emp), align: 'left' as const },
         ...columns.map((c) => {
           const v = c.value(item);
-          return { ...(v.cell ?? { value: v.text }), ...(c.text ? { align: 'left' as const } : {}), ...(v.bold ? { bold: true } : {}), ...(v.color ? { color: v.color } : {}) };
+          return {
+            ...(v.cell ?? { value: v.text }),
+            ...(c.text ? { align: 'left' as const } : {}),
+            ...(c.mark ? { fill: c.mark.fill, color: c.mark.color, bold: true } : {}),
+            ...(v.bold ? { bold: true } : {}),
+            ...(v.color ? { color: v.color } : {}),
+          };
         }),
       ];
     };
@@ -206,12 +217,25 @@ export function useSummaryOutput<T = Employee>({
         { header: 'ລ/ດ', width: 5 },
         { header: 'ລະຫັດ', width: 9 },
         { header: 'ຊື່', width: 28 },
-        ...columns.map((c) => ({ header: c.header, width: c.sheetWidth })),
+        ...columns.map((c) => ({ header: c.header, width: c.sheetWidth, ...(c.mark ? { fill: c.mark.header, color: c.mark.color } : {}) })),
       ],
       rows: groups
         ? groups.flatMap(({ section, items }) => [{ section: sectionHeading(section, peopleIn(items)) }, ...positionRows(items)])
         : positionRows(shown),
-      ...(totals ? { totals: ['', '', 'ລວມ', ...totals(exported).map((v) => (v ? { ...(v.cell ?? { value: v.text }), bold: true } : ''))] } : {}),
+      ...(totals
+        ? {
+            totals: [
+              '',
+              '',
+              'ລວມ',
+              ...totals(exported).map((v, i) => {
+                const mark = columns[i]?.mark;
+                const marked = mark ? { fill: mark.header, color: mark.color } : {};
+                return v ? { ...(v.cell ?? { value: v.text }), bold: true, ...marked } : mark ? { value: '', ...marked } : '';
+              }),
+            ],
+          }
+        : {}),
     };
   };
 
@@ -316,7 +340,7 @@ export function useSummaryOutput<T = Employee>({
                   {printColumns.map(({ column: c }) => {
                     const [main, sub] = c.header.split('\n');
                     return (
-                      <th key={c.header} style={PRINT_TH}>
+                      <th key={c.header} style={c.mark ? { ...PRINT_TH, background: c.mark.header, color: c.mark.color } : PRINT_TH}>
                         {main}
                         {sub && <div style={{ fontSize: 9, fontWeight: 400, color: '#8c8c8c' }}>{sub}</div>}
                       </th>
@@ -345,7 +369,15 @@ export function useSummaryOutput<T = Employee>({
                           {printColumns.map(({ column: c }) => {
                             const v = c.value(item);
                             return (
-                              <td key={c.header} style={{ ...(c.text ? PRINT_TEXT_TD : PRINT_TD), ...(v.bold ? { fontWeight: 700 } : {}), ...(v.color ? { color: v.color } : {}) }}>
+                              <td
+                                key={c.header}
+                                style={{
+                                  ...(c.text ? PRINT_TEXT_TD : PRINT_TD),
+                                  ...(c.mark ? { background: c.mark.fill, color: c.mark.color, fontWeight: 700 } : {}),
+                                  ...(v.bold ? { fontWeight: 700 } : {}),
+                                  ...(v.color ? { color: v.color } : {}),
+                                }}
+                              >
                                 {v.text}
                               </td>
                             );
@@ -363,7 +395,7 @@ export function useSummaryOutput<T = Employee>({
                     {(() => {
                       const values = totals(block.rows);
                       return printColumns.map(({ column: c, index }) => (
-                        <td key={c.header} style={PRINT_TOTAL}>
+                        <td key={c.header} style={c.mark ? { ...PRINT_TOTAL, background: c.mark.header, color: c.mark.color } : PRINT_TOTAL}>
                           {values[index]?.text ?? ''}
                         </td>
                       ));

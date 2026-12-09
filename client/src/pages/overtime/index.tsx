@@ -9,7 +9,7 @@ import { OvertimeStatusTag, requestStatusText } from '../../components/StatusTag
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter as withTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
-import { periodLabelOf, useSummaryOutput, type SummaryColumn } from '../leaves/summaryOutput';
+import { periodLabelOf, useSummaryOutput, type ColumnMark, type SummaryColumn } from '../leaves/summaryOutput';
 
 const { RangePicker: TimeRangePicker } = TimePicker;
 const { RangePicker: DateRangePicker } = DatePicker;
@@ -44,6 +44,10 @@ function formatOtTotal(hours: number): string {
   const parts = [days > 0 && `${days} ມື້`, wholeHours > 0 && `${wholeHours} ຊົ່ວໂມງ`, minutes > 0 && `${minutes} ນາທີ`].filter(Boolean);
   return parts.length ? parts.join(' ') : '-';
 }
+
+// The OT hours marked in yellow in the print and the Excel — ລວມຊົ່ວໂມງ on
+// ຈັດການ OT and ລວມ OT on ສະຫຼຸບ OT (asked for 2026-12-09).
+const OT_HOURS_MARK: ColumnMark = { fill: '#FFF7CC', header: '#FFE58F', color: '#614700' };
 
 // Shared by both pages: month nav + a free date-range, plus search/department/
 // position — identical shape to what employees/list.tsx and the attendance
@@ -224,6 +228,7 @@ export const OvertimeSummaryGrid: React.FC = () => {
       header: 'ລວມ OT\nຄົບ 24 ຊົ່ວໂມງ = 1 ມື້',
       printWidth: 220,
       sheetWidth: 28,
+      mark: OT_HOURS_MARK,
       value: (emp) => {
         const hours = summaryByEmployee[emp._id]?.approvedHours ?? 0;
         return { text: hours > 0 ? formatOtTotal(hours) : '-', bold: hours > 0 };
@@ -320,6 +325,7 @@ const OT_OUTPUT_COLUMNS: SummaryColumn<OvertimeRow>[] = [
     header: 'ລວມຊົ່ວໂມງ',
     printWidth: 64,
     sheetWidth: 12,
+    mark: OT_HOURS_MARK,
     value: (ot) => {
       const h = computeHours(ot.startTime, ot.endTime);
       return { text: otHoursText(h), cell: { value: h, numFmt: OT_HOURS_FORMAT } };
