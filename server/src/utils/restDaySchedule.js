@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const RestDayHistory = require('../models/RestDayHistory');
 const Employee = require('../models/Employee');
+const Shift = require('../models/Shift');
 
 // Which weekdays an employee rests on, as of any given date — from their
 // RestDayHistory rows (models/RestDayHistory.js). Everything that judges a
@@ -175,7 +176,33 @@ async function recordRestDayChange({ employeeId, newRestDay, effectiveDate, sour
 
   await relinkNextChange(employeeId, effectiveDate, row ? newRestDay : previous);
   if (effectiveDate <= today) await refreshCurrentRestDay(employeeId, today);
+  await dropShiftMoveStartsOnRestDays(employeeId, effectiveDate, today);
   return row;
+}
+
+// A shift move (ຍ້າຍກະລ່ວງໜ້າ) puts its new shift on its start day as a
+// working day, but never on a rest day (scheduledShiftChange.js
+// pinNewScheduleForEffectiveDate). A rest day moved onto that day afterwards
+// takes it back: the start-day entry goes, the day stays a day off, and the new
+// shift starts on their next working day. Seen 26/11/2026: 10004's move to
+// 21:00–05:00 from 30/11, then their rest day moved to Monday 30/11 sixteen
+// minutes later — the entry kept 30/11 a work day, and the day off became a
+// ຂາດ X2. Only the entry the move made itself (a day HR set by hand stays as
+// it is), and only days still to come (days up to today are history).
+async function dropShiftMoveStartsOnRestDays(employeeId, fromKey, today = toDateKey(new Date())) {
+  // eslint-disable-next-line global-require -- scheduledShiftChange.js requires this file
+  const { SHIFT_CHANGE_PIN_NOTE } = require('./scheduledShiftChange');
+  const from = fromKey > today ? fromKey : addDays(today, 1);
+  const starts = await Shift.find({ employee: employeeId, date: { $gte: from }, status: 'scheduled', note: SHIFT_CHANGE_PIN_NOTE }, 'date').lean();
+  if (!starts.length) return 0;
+  const dates = starts.map((s) => s.date).sort();
+  const [schedules, employee] = await Promise.all([
+    loadRestDaySchedules([employeeId], dates[0], dates[dates.length - 1]),
+    Employee.findById(employeeId, 'defaultRestDay').lean(),
+  ]);
+  const onRest = starts.filter((s) => restDaysOn(schedules.get(String(employeeId)), employee?.defaultRestDay, s.date).includes(weekdayOf(s.date)));
+  if (onRest.length) await Shift.deleteMany({ _id: { $in: onRest.map((s) => s._id) } });
+  return onRest.length;
 }
 
 // A later change still says what it changed FROM — keep that pointing at
@@ -284,6 +311,7 @@ module.exports = {
   startOfChange,
   nextMondayAfter,
   recordRestDayChange,
+  dropShiftMoveStartsOnRestDays,
   cancelRestDayChange,
   removeRestDayChange,
   applyDueRestDayChanges,
