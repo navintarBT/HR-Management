@@ -273,11 +273,14 @@ export function useSummaryOutput<T = Employee>({
       : [{ key: 'shown', title: shownTitle, rows: shown }];
   const totalColumns = 3 + printColumns.length;
 
+  const printButton = (
+    <Button icon={<PrinterOutlined />} className={`${prefix}-print-button`} onClick={() => setPrintPickerOpen(true)}>
+      ພິມ
+    </Button>
+  );
   const buttons = (
     <>
-      <Button icon={<PrinterOutlined />} className={`${prefix}-print-button`} onClick={() => setPrintPickerOpen(true)}>
-        ພິມ
-      </Button>
+      {printButton}
       <Button icon={<FileExcelOutlined />} className={`${prefix}-excel-button`} loading={exporting} onClick={() => setExportFormat('excel')}>
         ສົ່ງອອກ Excel
       </Button>
@@ -463,5 +466,6 @@ export function useSummaryOutput<T = Employee>({
     </>
   );
 
-  return { buttons, printArea, noPrintClass: `${prefix}-no-print` };
+  // `printButton` alone: for a page that keeps its own Excel / CSV (ລາຍງານການສະແກນ).
+  return { buttons, printButton, printArea, noPrintClass: `${prefix}-no-print` };
 }

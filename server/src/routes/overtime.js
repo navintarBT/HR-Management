@@ -5,6 +5,14 @@ const { authenticate, requireRole } = require('../middleware/auth');
 const router = express.Router();
 const POPULATE = [{ path: 'employee', populate: 'department position' }, { path: 'proposedBy' }, { path: 'approver' }];
 
+// A day ('YYYY-MM-DD') as a range end means that whole day here. An OT is saved
+// at its day's local midnight (00:00 in Laos = 17:00 UTC the day before), but a
+// bare '2026-12-01' reads as 07:00 that morning — so the OT of a range's first
+// day, the 1st of every month on the monthly pages, was left out (found
+// 2026-12-11).
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const rangeBound = (op, value) => (typeof value === 'string' && DAY.test(value) ? new Date(`${value}T${op === '$gte' ? '00:00:00' : '23:59:59.999'}`) : value);
+
 function scopedQuery(req) {
   const { _start = 0, _end = 10, _sort = '_id', _order = 'asc', ...filters } = req.query;
   const query = {};
@@ -13,7 +21,7 @@ function scopedQuery(req) {
     if (key.endsWith('_gte') || key.endsWith('_lte')) {
       const field = key.replace(/_(gte|lte)$/, '');
       const op = key.endsWith('_gte') ? '$gte' : '$lte';
-      query[field] = { ...query[field], [op]: value };
+      query[field] = { ...query[field], [op]: rangeBound(op, value) };
     } else {
       query[key] = value;
     }

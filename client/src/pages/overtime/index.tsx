@@ -9,7 +9,8 @@ import { OvertimeStatusTag, requestStatusText } from '../../components/StatusTag
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter as withTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
-import { periodLabelOf, useSummaryOutput, type ColumnMark, type SummaryColumn } from '../leaves/summaryOutput';
+import { periodLabelOf, useSummaryOutput, type SummaryColumn } from '../leaves/summaryOutput';
+import { OT_HOURS_MARK, computeHours, formatOtTotal } from '../../utils/otHours';
 
 const { RangePicker: TimeRangePicker } = TimePicker;
 const { RangePicker: DateRangePicker } = DatePicker;
@@ -19,35 +20,6 @@ function idOf(value: unknown) {
 }
 
 const employeeName = (v?: Employee | string) => (v && typeof v === 'object' ? `${v.firstName ?? ''} ${v.lastName ?? ''}` : '-');
-
-// Overnight-safe: an OT range like 22:00-02:00 crosses midnight.
-function computeHours(startTime: string, endTime: string): number {
-  const [sh, sm] = startTime.split(':').map(Number);
-  const [eh, em] = endTime.split(':').map(Number);
-  let minutes = eh * 60 + em - (sh * 60 + sm);
-  // <= 0, not < 0 — an equal start/end (00:00–00:00, the synthetic span a
-  // "ແບບມື້" full-day OT entry is saved with) is a full day, not zero.
-  if (minutes <= 0) minutes += 24 * 60;
-  return Math.round((minutes / 60) * 100) / 100;
-}
-
-// The OT total as one figure: every full 24 hours is a ມື້, what's left is
-// hours (and minutes) — 25 ຊມ. reads "1 ມື້ 1 ຊົ່ວໂມງ", 5.5 ຊມ. "5 ຊົ່ວໂມງ 30
-// ນາທີ" rather than "5.5" (asked for 28/11/2026: two columns, total hours and
-// days, confused people). Only whole days count — 47 ຊມ. is "1 ມື້ 23
-// ຊົ່ວໂມງ", not 2 ມື້.
-function formatOtTotal(hours: number): string {
-  const totalMinutes = Math.round(hours * 60);
-  const days = Math.floor(totalMinutes / (24 * 60));
-  const wholeHours = Math.floor((totalMinutes % (24 * 60)) / 60);
-  const minutes = totalMinutes % 60;
-  const parts = [days > 0 && `${days} ມື້`, wholeHours > 0 && `${wholeHours} ຊົ່ວໂມງ`, minutes > 0 && `${minutes} ນາທີ`].filter(Boolean);
-  return parts.length ? parts.join(' ') : '-';
-}
-
-// The OT hours marked in yellow in the print and the Excel — ລວມຊົ່ວໂມງ on
-// ຈັດການ OT and ລວມ OT on ສະຫຼຸບ OT (asked for 2026-12-09).
-const OT_HOURS_MARK: ColumnMark = { fill: '#FFF7CC', header: '#FFE58F', color: '#614700' };
 
 // Shared by both pages: month nav + a free date-range, plus search/department/
 // position — identical shape to what employees/list.tsx and the attendance

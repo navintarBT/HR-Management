@@ -2,15 +2,17 @@ import { useMemo, useState } from 'react';
 import { List } from '@refinedev/antd';
 import { useList, useCustom } from '@refinedev/core';
 import { Table, Select, Button, Space, Typography, Input, DatePicker, message } from 'antd';
-import { LeftOutlined, RightOutlined, SearchOutlined, DownloadOutlined, FileExcelOutlined } from '@ant-design/icons';
+import { LeftOutlined, RightOutlined, SearchOutlined, DownloadOutlined, FileExcelOutlined, PrinterOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
-import type { AttendanceDaily, Employee, ShiftCategory } from '../../types';
+import type { AttendanceDaily, Employee, Overtime, ShiftCategory } from '../../types';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { lateTier, formatMinutes } from '../../utils/lateSeverity';
 import { API_URL } from '../../providers/axios';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
 import { downloadCsv, downloadXlsx, type SheetCell, type SheetSpec } from '../../utils/exportSheet';
 import { PrintPickerModal, groupBySection, pickedScope, positionRows, sectionHeading, type PrintSection } from '../../components/PrintPicker';
+import { periodLabelOf, useSummaryOutput, type SummaryColumn, type SummaryValue } from '../leaves/summaryOutput';
+import { OT_HOURS_MARK, computeHours, formatOtTotal } from '../../utils/otHours';
 
 const { RangePicker } = DatePicker;
 // The most the server's /attendance-daily/range serves per request — about a
@@ -194,12 +196,29 @@ export const AttendanceDailyPage: React.FC = () => {
     return map;
   }, [dailyRows]);
 
-  // ສົ່ງອອກ: the table as shown — the dates, department, position and people
-  // picked — or the departments picked (PrintPicker), each under its own
-  // dividing row; as an Excel sheet in the page's colours with a ລວມ row for
-  // everyone exported, or as CSV. Numbers stay numbers (a zero shows as "-") so
-  // they can be added up in Excel.
-  const exportSpec = (scope?: { sections: PrintSection[]; all: boolean }): SheetSpec => {
+  // ລວມ OT, as ສະຫຼຸບ OT counts it (asked for 2026-12-11): the approved OT of
+  // the range, every full 24 hours a ມື້.
+  const { data: otData, isLoading: otLoading } = useList<Overtime>({
+    resource: 'overtime',
+    filters: [
+      { field: 'date', operator: 'gte', value: rangeStartKey },
+      { field: 'date', operator: 'lte', value: rangeEndKey },
+    ],
+    pagination: { pageSize: 5000 },
+  });
+  const otHoursByEmployee = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const ot of otData?.data ?? []) {
+      if (!ot.employee || ot.status !== 'approved') continue;
+      const empId = idOf(ot.employee) ?? '';
+      map[empId] = (map[empId] ?? 0) + computeHours(ot.startTime, ot.endTime);
+    }
+    return map;
+  }, [otData]);
+  const otTotalOf = (people: Employee[]) => people.reduce((sum, emp) => sum + (otHoursByEmployee[emp._id] ?? 0), 0);
+
+  // The page's filters in words, for the titles of what's shown.
+  const shownFilterLabel = () => {
     const departmentName = departmentOptions.find((d) => d.value === departmentFilter)?.label;
     const positionName = positionOptions.find((p) => p.value === positionFilter)?.label;
     const pickedNames = personFilter
@@ -207,11 +226,81 @@ export const AttendanceDailyPage: React.FC = () => {
       .filter(Boolean)
       .map((e) => `${e!.firstName ?? ''} ${e!.lastName ?? ''}`.trim());
     const people = pickedNames.length === 1 ? pickedNames[0] : pickedNames.length ? `${pickedNames.length} ຄົນທີ່ເລືອກ` : undefined;
-    const filters = scope
-      ? pickedScope(scope.sections, scope.all)
-      : [departmentName && `ພະແນກ ${departmentName}`, positionName && `ຕຳແໜ່ງ ${positionName}`, people, search && `ຄົ້ນຫາ "${search}"`]
-          .filter(Boolean)
-          .join(' · ');
+    return [departmentName && `ພະແນກ ${departmentName}`, positionName && `ຕຳແໜ່ງ ${positionName}`, people, search && `ຄົ້ນຫາ "${search}"`]
+      .filter(Boolean)
+      .join(' · ');
+  };
+
+  // ພິມ (asked for 2026-12-11, with ລວມ OT): laid out like the other reports'
+  // prints — A4 landscape, a department to its pages, people position by
+  // position, a ລວມ line and the signature lines — the same figures as the
+  // table, ລວມ OT marked in yellow.
+  const badgeText = (value: number, kind: keyof typeof BADGE_STYLE): SummaryValue =>
+    value > 0 ? { text: String(value), bold: true, color: BADGE_STYLE[kind].text } : { text: '-', color: '#BFBFBF' };
+  const sumOf = (people: Employee[], key: keyof (typeof summaryByEmployee)[string]) =>
+    people.reduce((sum, emp) => sum + (summaryByEmployee[emp._id]?.[key] ?? 0), 0);
+  const printColumns: SummaryColumn[] = [
+    { header: 'ຊົ່ວໂມງທີ່ຕ້ອງເຮັດ\n(ຊມ.)', printWidth: 66, sheetWidth: 13, value: (emp) => ({ text: (summaryByEmployee[emp._id]?.expectedHours ?? 0).toFixed(1) }) },
+    { header: 'ຊົ່ວໂມງທີ່ເຮັດແທ້\n(ຊມ.)', printWidth: 66, sheetWidth: 13, value: (emp) => ({ text: (summaryByEmployee[emp._id]?.workedHours ?? 0).toFixed(1) }) },
+    { header: 'ມາຊ້າ\n(ນາທີ)', printWidth: 52, sheetWidth: 11, value: (emp) => badgeText(summaryByEmployee[emp._id]?.lateMinutes ?? 0, 'late') },
+    { header: 'ມາຊ້າ\n(ມື້)', printWidth: 46, sheetWidth: 10, value: (emp) => badgeText(summaryByEmployee[emp._id]?.lateDays ?? 0, 'late') },
+    { header: `ຊ້າເກີນ ${graceLabel}\n(ຄັ້ງ)`, printWidth: 64, sheetWidth: 14, value: (emp) => badgeText(summaryByEmployee[emp._id]?.moderateLateDays ?? 0, 'late') },
+    { header: `ຊ້າເກີນ ${severeLabel}\n(ຄັ້ງ)`, printWidth: 64, sheetWidth: 14, value: (emp) => badgeText(summaryByEmployee[emp._id]?.severeLateDays ?? 0, 'late') },
+    { header: 'ມາແທນ\n(ຄັ້ງ)', printWidth: 48, sheetWidth: 11, value: (emp) => badgeText(summaryByEmployee[emp._id]?.substitutedDays ?? 0, 'substituted') },
+    { header: 'ກັບກ່ອນ\n(ນາທີ)', printWidth: 52, sheetWidth: 12, value: (emp) => badgeText(summaryByEmployee[emp._id]?.earlyLeaveMinutes ?? 0, 'late') },
+    { header: 'ສະແກນຄັ້ງດຽວ\n(ຄັ້ງ)', printWidth: 62, sheetWidth: 13, value: (emp) => badgeText(summaryByEmployee[emp._id]?.noScanOutDays ?? 0, 'incomplete') },
+    { header: 'ມື້ຂາດວຽກ\n(ວັນ)', printWidth: 54, sheetWidth: 12, value: (emp) => badgeText(summaryByEmployee[emp._id]?.absentDays ?? 0, 'absent') },
+    {
+      header: 'ລວມ OT\nຄົບ 24 ຊົ່ວໂມງ = 1 ມື້',
+      printWidth: 150,
+      sheetWidth: 24,
+      mark: OT_HOURS_MARK,
+      value: (emp) => {
+        const h = otHoursByEmployee[emp._id] ?? 0;
+        return { text: h > 0 ? formatOtTotal(h) : '-' };
+      },
+    },
+  ];
+  const printTotals = (people: Employee[]): SummaryValue[] => {
+    const count = (n: number) => ({ text: n > 0 ? String(n) : '-' });
+    const ot = otTotalOf(people);
+    return [
+      { text: (Math.round(sumOf(people, 'expectedHours') * 10) / 10).toFixed(1) },
+      { text: (Math.round(sumOf(people, 'workedHours') * 10) / 10).toFixed(1) },
+      count(sumOf(people, 'lateMinutes')),
+      count(sumOf(people, 'lateDays')),
+      count(sumOf(people, 'moderateLateDays')),
+      count(sumOf(people, 'severeLateDays')),
+      count(sumOf(people, 'substitutedDays')),
+      count(sumOf(people, 'earlyLeaveMinutes')),
+      count(sumOf(people, 'noScanOutDays')),
+      count(sumOf(people, 'absentDays')),
+      { text: ot > 0 ? formatOtTotal(ot) : '-' },
+    ];
+  };
+  const output = useSummaryOutput({
+    prefix: 'scan-report',
+    name: 'ລາຍງານການສະແກນ',
+    fileName: `scan-report_${rangeStartKey}_${rangeEndKey}`,
+    periodLabel: periodLabelOf(range[0], range[1]),
+    everyone: allEmployees,
+    shown: employees,
+    columns: printColumns,
+    totals: printTotals,
+    departmentFilter,
+    positionFilter,
+    filterLabel: shownFilterLabel(),
+    narrowed: !!search || personFilter.length > 0,
+    nameWidth: 140,
+  });
+
+  // ສົ່ງອອກ: the table as shown — the dates, department, position and people
+  // picked — or the departments picked (PrintPicker), each under its own
+  // dividing row; as an Excel sheet in the page's colours with a ລວມ row for
+  // everyone exported, or as CSV. Numbers stay numbers (a zero shows as "-") so
+  // they can be added up in Excel.
+  const exportSpec = (scope?: { sections: PrintSection[]; all: boolean }): SheetSpec => {
+    const filters = scope ? pickedScope(scope.sections, scope.all) : shownFilterLabel();
     const groups = scope ? groupBySection(scope.sections, allEmployees, (e) => e._id) : null;
     const exported = groups ? groups.flatMap((g) => g.items) : employees;
 
@@ -227,6 +316,9 @@ export const AttendanceDailyPage: React.FC = () => {
       ...(kind ? { fill: BADGE_STYLE[kind].bg, color: BADGE_STYLE[kind].text } : {}),
     });
     const round1 = (n: number) => Math.round(n * 10) / 10;
+    // ລວມ OT as ສະຫຼຸບ OT exports it ("1 ມື້ 4 ຊົ່ວໂມງ"), marked in yellow.
+    const otCell = (h: number): SheetCell => ({ value: h > 0 ? formatOtTotal(h) : '-', fill: OT_HOURS_MARK.fill, color: OT_HOURS_MARK.color, bold: h > 0 });
+    const otTotal = otTotalOf(exported);
     const totals = exported.reduce(
       (sum, emp) => {
         const s = summaryByEmployee[emp._id];
@@ -268,6 +360,7 @@ export const AttendanceDailyPage: React.FC = () => {
         header('ກັບກ່ອນ (ນາທີ)', 12, 'late'),
         header('ສະແກນຄັ້ງດຽວ (ຄັ້ງ)', 13, 'incomplete'),
         header('ມື້ຂາດວຽກ (ວັນ)', 12, 'absent'),
+        { header: 'ລວມ OT (ຄົບ 24 ຊົ່ວໂມງ = 1 ມື້)', width: 26, fill: OT_HOURS_MARK.header, color: OT_HOURS_MARK.color },
       ],
       rows: groups
         ? groups.flatMap(({ section, items }) => [{ section: sectionHeading(section, items.length) }, ...positionRows(items, (e) => e, rowCells)])
@@ -287,6 +380,7 @@ export const AttendanceDailyPage: React.FC = () => {
         { value: totals.earlyLeaveMinutes, numFmt: count },
         { value: totals.noScanOutDays, numFmt: count },
         { value: totals.absentDays, numFmt: count },
+        { value: otTotal > 0 ? formatOtTotal(otTotal) : '-', fill: OT_HOURS_MARK.header, color: OT_HOURS_MARK.color },
       ],
     };
     function rowCells(emp: Employee) {
@@ -306,6 +400,7 @@ export const AttendanceDailyPage: React.FC = () => {
           badge(s?.earlyLeaveMinutes ?? 0, 'late'),
           badge(s?.noScanOutDays ?? 0, 'incomplete'),
           badge(s?.absentDays ?? 0, 'absent'),
+          otCell(otHoursByEmployee[emp._id] ?? 0),
         ];
     }
   };
@@ -326,7 +421,7 @@ export const AttendanceDailyPage: React.FC = () => {
       setExporting(false);
     }
   };
-  const exportDisabled = employeesLoading || dailyLoading || !allEmployees.length;
+  const exportDisabled = employeesLoading || dailyLoading || otLoading || !allEmployees.length;
   const pickedPeopleLabel = personFilter.length
     ? personFilter.length === 1
       ? personOptions.find((o) => o.value === personFilter[0])?.label ?? '1 ຄົນ'
@@ -339,6 +434,7 @@ export const AttendanceDailyPage: React.FC = () => {
 
   return (
     <List title="ລາຍງານການສະແກນ" breadcrumb={false}>
+      <div className={output.noPrintClass}>
       <div ref={toolbarRef} style={{ position: 'sticky', top: stackTop, zIndex: 9, background: 'var(--app-surface-bg)', paddingBottom: 16 }}>
         <div style={{ marginBottom: 8 }}>
           <Space wrap>
@@ -406,6 +502,13 @@ export const AttendanceDailyPage: React.FC = () => {
             value={personFilter}
             onChange={(v) => setPersonFilter(v)}
           />
+          {exportDisabled ? (
+            <Button icon={<PrinterOutlined />} disabled>
+              ພິມ
+            </Button>
+          ) : (
+            output.printButton
+          )}
           <Button icon={<FileExcelOutlined />} loading={exporting} disabled={exportDisabled} onClick={() => setExportFormat('excel')}>
             ສົ່ງອອກ Excel
           </Button>
@@ -440,7 +543,7 @@ export const AttendanceDailyPage: React.FC = () => {
       <Table
         dataSource={employees}
         rowKey="_id"
-        loading={employeesLoading || dailyLoading}
+        loading={employeesLoading || dailyLoading || otLoading}
         pagination={false}
         scroll={{ x: 'max-content' }}
         sticky={{ offsetHeader }}
@@ -512,7 +615,25 @@ export const AttendanceDailyPage: React.FC = () => {
           width={110}
           render={(_, emp: Employee) => <Badge value={summaryByEmployee[emp._id]?.absentDays ?? 0} unit="ວັນ" kind="absent" />}
         />
+        <Table.Column
+          title={
+            <span>
+              ລວມ OT
+              <br />
+              <Typography.Text type="secondary" style={{ fontSize: 11, fontWeight: 'normal' }}>
+                ຄົບ 24 ຊົ່ວໂມງ = 1 ມື້
+              </Typography.Text>
+            </span>
+          }
+          width={200}
+          render={(_, emp: Employee) => {
+            const hours = otHoursByEmployee[emp._id] ?? 0;
+            return hours > 0 ? <Typography.Text strong>{formatOtTotal(hours)}</Typography.Text> : <span style={{ color: '#bfbfbf' }}>-</span>;
+          }}
+        />
       </Table>
+      </div>
+      {output.printArea}
     </List>
   );
 };
