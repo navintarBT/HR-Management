@@ -408,7 +408,13 @@ export function useSummaryOutput<T = Employee>({
               </tbody>
             </table>
 
-            <div className={`${prefix}-print-only`} style={{ justifyContent: 'space-between', marginTop: 64, padding: '0 24px' }}>
+            {/* The signature lines never split from their names, nor land on a
+                page of their own: when they don't fit, the table's last rows
+                go over with them (seen 2026-12-12 on ລາຍງານການສະແກນ). */}
+            <div
+              className={`${prefix}-print-only`}
+              style={{ justifyContent: 'space-between', marginTop: 64, padding: '0 24px', breakInside: 'avoid', pageBreakInside: 'avoid', breakBefore: 'avoid', pageBreakBefore: 'avoid' }}
+            >
               {['ຜູ້ຮັບຜິດຊອບ', 'ຜູ້ກວດສອບ', 'ຜູ້ກວດສອບ'].map((label, i) => (
                 <div key={i} style={{ textAlign: 'center', width: 220 }}>
                   <div style={{ height: 48 }} />
