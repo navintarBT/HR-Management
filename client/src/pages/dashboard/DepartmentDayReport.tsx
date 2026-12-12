@@ -39,6 +39,23 @@ function CountChip({ bucket, value, extra }: { bucket: DepartmentDayBucket; valu
   );
 }
 
+// A block's people position by position (asked for 2026-12-13): positions by
+// name, no position last — the order the prints and exports use — each
+// position's people by code, as the server sends them.
+const NO_POSITION = 'ບໍ່ມີຕຳແໜ່ງ';
+function byPosition(people: DepartmentDayPerson[]) {
+  const groups = new Map<string, DepartmentDayPerson[]>();
+  for (const p of people) {
+    const key = p.position ?? '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(p);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (!a ? 1 : !b ? -1 : a.localeCompare(b)))
+    .map(([name, list]) => ({ name: name || NO_POSITION, people: list }));
+}
+
+// One person; their position is the heading above them.
 function PersonLine({ person, bucket }: { person: DepartmentDayPerson; bucket: DepartmentDayBucket }) {
   const details: React.ReactNode[] = [];
   if (bucket === 'came' && person.firstIn) details.push(`ເຂົ້າ ${dayjs(person.firstIn).format('HH:mm')}`);
@@ -49,11 +66,6 @@ function PersonLine({ person, bucket }: { person: DepartmentDayPerson; bucket: D
         {person.employeeCode}
       </Typography.Text>
       <Typography.Text strong>{person.name}</Typography.Text>
-      {person.position && (
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          · {person.position}
-        </Typography.Text>
-      )}
       {details.map((d) => (
         <Typography.Text key={String(d)} style={{ fontSize: 12 }}>
           · {d}
@@ -101,9 +113,16 @@ function DepartmentPeople({ group }: { group: DepartmentDayGroup }) {
           <div style={{ background: tint(b.color, 0.12), color: b.color, fontWeight: 600, padding: '4px 10px' }}>
             {b.label} {group.people[b.key].length} ຄົນ
           </div>
-          <div style={{ padding: '4px 10px' }}>
-            {group.people[b.key].map((p) => (
-              <PersonLine key={p._id} person={p} bucket={b.key} />
+          <div style={{ padding: '2px 10px 4px' }}>
+            {byPosition(group.people[b.key]).map((pos, i) => (
+              <div key={pos.name} className="dept-day-position" style={i ? { borderTop: '1px dashed #E5E7EB', marginTop: 4 } : undefined}>
+                <div className="dept-day-position-name" style={{ fontSize: 12, fontWeight: 600, color: '#64748B', padding: '4px 0 1px' }}>
+                  {pos.name} · {pos.people.length} ຄົນ
+                </div>
+                {pos.people.map((p) => (
+                  <PersonLine key={p._id} person={p} bucket={b.key} />
+                ))}
+              </div>
             ))}
           </div>
         </div>
