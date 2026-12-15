@@ -942,6 +942,7 @@ module.exports = {
   dayRange,
   resolveShiftDateKey,
   resolveExpectedShift,
+  lateDeductionOf,
   resolveShiftWindow,
   isOvernightShift,
   recomputeDay,
