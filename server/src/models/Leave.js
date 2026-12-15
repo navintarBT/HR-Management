@@ -26,7 +26,7 @@ const leaveSchema = new mongoose.Schema(
     // this multiplier, computed fresh on every read in routes/leaves.js's
     // attachDeductionAmount.
     deductAmount: { type: String, enum: ['X0', 'X1', 'X2', 'X3'] },
-    deductNote: { type: String, trim: true },
+    deductNote: { type: String, trim: true }, // ຫມາຍເຫດ — HR's own note on the leave (only admin/manager set it)
     // Which specific dates in the request landed on a rest day, and which
     // kind — 'personal' (the employee's own recurring/one-off rest day,
     // ວັນພັກປະຈຳ) or 'holiday' (a company-wide closure, ວັນພັກຮ້ານ, with the

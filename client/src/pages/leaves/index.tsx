@@ -62,6 +62,16 @@ function formatRestDayOverlaps(overlaps?: Leave['restDayOverlaps']): string {
     .join(', ');
 }
 
+// ລາຍລະອຽດ: what the system itself says about a leave — days past the year's
+// ວັນພັກປະຈຳປີ, days on a rest day, a recalculation — kept apart from ຫມາຍເຫດ,
+// which is HR's own note (deductNote) since 2026-12-17.
+function leaveDetailParts(record: Leave): { over: string; rest: string[] } {
+  return {
+    over: formatOverQuotaDays(record.overQuotaDays),
+    rest: [formatRestDayOverlaps(record.restDayOverlaps), record.recalcNote ?? ''].filter(Boolean),
+  };
+}
+
 // Shared by both pages below: month nav + a code/name search — same shape as
 // the OT summary/manage pages, so the two "ລາຍການ" pages behave the same way.
 function useLeaveFilters() {
@@ -593,7 +603,7 @@ export const LeaveDetailList: React.FC = () => {
         return { text: full ? 'ຄົບ 1 ປີ' : 'ຍັງບໍ່ຮອດ 1 ປີ', color: full ? '#389E0D' : '#D48806' };
       },
     },
-    { header: 'ເຫດຜົນທີ່ລາ', printWidth: 95, sheetWidth: 26, text: true, value: (r) => ({ text: r.reason || '-' }) },
+    { header: 'ເຫດຜົນທີ່ລາ', printWidth: 85, sheetWidth: 26, text: true, value: (r) => ({ text: r.reason || '-' }) },
     {
       header: 'ວັນທີລາ',
       printWidth: 72,
@@ -626,14 +636,16 @@ export const LeaveDetailList: React.FC = () => {
       value: (r) => (r.deductAmountTotal != null ? { text: r.deductAmountTotal.toLocaleString(), cell: { value: r.deductAmountTotal, numFmt: MONEY_FORMAT } } : { text: '-' }),
     },
     {
-      header: 'ຫມາຍເຫດ',
-      printWidth: 95,
+      header: 'ລາຍລະອຽດ',
+      printWidth: 90,
       sheetWidth: 34,
       text: true,
-      value: (r) => ({
-        text: [formatOverQuotaDays(r.overQuotaDays), formatRestDayOverlaps(r.restDayOverlaps), r.deductNote, r.recalcNote].filter(Boolean).join(' — ') || '-',
-      }),
+      value: (r) => {
+        const { over, rest } = leaveDetailParts(r);
+        return { text: [over, ...rest].filter(Boolean).join(' — ') || '-', ...(over ? { color: '#CF1322' } : {}) };
+      },
     },
+    { header: 'ຫມາຍເຫດ', printWidth: 70, sheetWidth: 26, text: true, value: (r) => ({ text: r.deductNote || '-' }) },
     { header: 'ສະຖານະ', printWidth: 66, sheetWidth: 13, value: (r) => requestStatusText(r.status) },
   ];
   // ລວມ of the approved requests only — a pending or refused one isn't leave taken.
@@ -868,20 +880,26 @@ export const LeaveDetailList: React.FC = () => {
           render={(_, record: Leave) => (record.deductAmountTotal != null ? record.deductAmountTotal.toLocaleString() : '-')}
         />
         <Table.Column
-          title="ຫມາຍເຫດ"
+          title="ລາຍລະອຽດ"
           width={220}
           ellipsis
           render={(_, record: Leave) => {
-            const over = formatOverQuotaDays(record.overQuotaDays);
-            const parts = [formatRestDayOverlaps(record.restDayOverlaps), record.deductNote, record.recalcNote].filter(Boolean);
-            if (!over) return parts.length ? parts.join(' — ') : '-';
+            const { over, rest } = leaveDetailParts(record);
+            if (!over && !rest.length) return '-';
             return (
-              <Tooltip title={[over, ...parts].join(' — ')}>
-                <Typography.Text type="danger">{over}</Typography.Text>
-                {parts.length ? ` — ${parts.join(' — ')}` : ''}
+              <Tooltip title={[over, ...rest].filter(Boolean).join(' — ')}>
+                {over && <Typography.Text type="danger">{over}</Typography.Text>}
+                {over && rest.length ? ' — ' : ''}
+                {rest.join(' — ')}
               </Tooltip>
             );
           }}
+        />
+        <Table.Column
+          title="ຫມາຍເຫດ"
+          width={180}
+          ellipsis
+          render={(_, record: Leave) => (record.deductNote ? <Tooltip title={record.deductNote}>{record.deductNote}</Tooltip> : '-')}
         />
         <Table.Column title="ສະຖານະ" dataIndex="status" width={110} render={(v) => <LeaveStatusTag status={v} />} />
         {isAdmin && (
@@ -966,6 +984,11 @@ export const LeaveDetailList: React.FC = () => {
               ]}
             />
           </Form.Item>
+          {canApprove && (
+            <Form.Item label="ຫມາຍເຫດ" name="deductNote">
+              <Input.TextArea rows={2} placeholder="ຫມາຍເຫດຈາກ HR (ຖ້າມີ)" />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
 
@@ -1024,7 +1047,7 @@ export const LeaveDetailList: React.FC = () => {
             />
           </Form.Item>
           <Form.Item label="ຫມາຍເຫດ" name="deductNote">
-            <Input.TextArea rows={2} placeholder="ຫມາຍເຫດກ່ຽວກັບການຕັດເງີນ (ຖ້າມີ)" />
+            <Input.TextArea rows={2} placeholder="ຫມາຍເຫດຈາກ HR (ຖ້າມີ)" />
           </Form.Item>
         </Form>
       </Modal>

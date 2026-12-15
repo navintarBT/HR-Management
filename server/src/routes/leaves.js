@@ -187,6 +187,8 @@ router.post('/', authenticate, async (req, res, next) => {
     if (req.user.role === 'employee') {
       if (!req.user.employeeId) return res.status(400).json({ message: 'No employee profile linked to this account' });
       payload.employee = req.user.employeeId._id;
+      // ຫມາຍເຫດ is HR's own note on the leave (since 2026-12-17).
+      delete payload.deductNote;
     }
     payload.status = 'approved';
     payload.approver = ['admin', 'manager'].includes(req.user.role) && req.user.employeeId ? req.user.employeeId._id : undefined;
@@ -321,6 +323,8 @@ router.patch('/:id', authenticate, async (req, res, next) => {
     for (const field of ['deductAmount', 'deductNote']) {
       deductFields[field] = field in req.body ? req.body[field] : item[field];
     }
+    // ຫມາຍເຫດ is HR's own note: someone editing their own pending leave keeps it as it is.
+    if (!isApprover) deductFields.deductNote = item.deductNote;
     const nextPayload = {
       employee: item.employee,
       type: type ?? item.type,
