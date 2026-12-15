@@ -74,8 +74,10 @@ router.get('/:id', authenticate, async (req, res, next) => {
 });
 
 // Overtime is proposed BY a manager/admin FOR an employee — not self-requested
-// the way leave is, hence write access is admin/manager only, and `proposedBy`
-// always comes from the logged-in user rather than being a pickable field.
+// the way leave is, hence write access is admin/manager only. `proposedBy` is
+// picked on the form (2026-12-15): the admin/manager accounts aren't linked to
+// an employee, so filling it from the logged-in user left every OT without
+// one. Left empty, it still falls back to the logged-in user's employee.
 // By the time it's entered here it's already been approved in real life (a
 // verbal/paper sign-off happened first), so it's created pre-approved instead
 // of sitting in a "pending" state waiting for a redundant second approval —
@@ -86,7 +88,7 @@ router.post('/', authenticate, requireRole('admin', 'manager'), async (req, res,
     const payload = {
       ...req.body,
       status: 'approved',
-      proposedBy: req.user.employeeId ? req.user.employeeId._id : undefined,
+      proposedBy: req.body.proposedBy || (req.user.employeeId ? req.user.employeeId._id : undefined),
       approver: req.body.approver || (req.user.employeeId ? req.user.employeeId._id : undefined),
       decidedAt: new Date(),
     };
@@ -104,7 +106,7 @@ router.patch('/:id', authenticate, requireRole('admin', 'manager'), async (req, 
     const item = await Overtime.findById(req.params.id);
     if (!item) return res.status(404).json({ message: 'Not found' });
 
-    const { employee, date, startTime, endTime, reason, note, approver } = req.body;
+    const { employee, date, startTime, endTime, reason, note, proposedBy, approver } = req.body;
     const nextPayload = {
       employee: employee ?? item.employee,
       date: date ?? item.date,
@@ -112,6 +114,7 @@ router.patch('/:id', authenticate, requireRole('admin', 'manager'), async (req, 
       endTime: endTime ?? item.endTime,
       reason,
       note,
+      proposedBy: proposedBy || null,
       approver: approver || null,
     };
     validatePayload(nextPayload);

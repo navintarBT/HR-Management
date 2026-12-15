@@ -11,6 +11,7 @@ import { EmployeeAppAccountSection } from '../../components/EmployeeAppAccount';
 import { EmployeeBadge, EMPLOYEE_BADGE_WIDTH_MM, EMPLOYEE_BADGE_HEIGHT_MM } from '../../components/EmployeeBadge';
 import { palette } from '../../theme/palette';
 import { resolvePhotoUrl } from '../../providers/axios';
+import { DEFAULT_ANNUAL_LEAVE_DAYS } from '../../utils/leaveQuota';
 
 export const EmployeeShow: React.FC = () => {
   const { query } = useShow<Employee>({ resource: 'employees' });
@@ -126,7 +127,9 @@ export const EmployeeShow: React.FC = () => {
       <Divider orientation="left">ຂໍ້ມູນເພີ່ມເຕີມ</Divider>
       <Descriptions bordered column={2} size="middle">
         <Descriptions.Item label="ເງິນເດືອນ">{record?.salary != null ? record.salary.toLocaleString() : '-'}</Descriptions.Item>
-        <Descriptions.Item label="ພັກປະຈຳປີ (ມື້)">{record?.annualLeaveDays ?? '-'}</Descriptions.Item>
+        <Descriptions.Item label="ພັກປະຈຳປີ (ມື້)">
+          {record?.annualLeaveDays ?? `${DEFAULT_ANNUAL_LEAVE_DAYS} (ຄ່າເລີ່ມຕົ້ນ)`}
+        </Descriptions.Item>
       </Descriptions>
 
       <Divider orientation="left">ເຄື່ອງສະແກນ</Divider>

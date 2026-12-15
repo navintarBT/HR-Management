@@ -6,6 +6,7 @@ const { authenticate, requireRole } = require('../middleware/auth');
 const { resolveRestDayForEmployee, nearestDateForWeekday } = require('../utils/restDayRules');
 const { followsIrregularRule } = require('../utils/substituteRule');
 const { rejudgeAroundDay } = require('../utils/attendanceProcessor');
+const { recomputeLeavesAfterHolidayChange } = require('../utils/leaveDeduction');
 
 const router = express.Router();
 
@@ -109,6 +110,26 @@ async function rejudgeDays(...rows) {
   }
 }
 
+// A ວັນພັກຮ້ານ row (tagged `holiday` — utils/holidayShifts.ts) written or
+// removed changes whether a leave over that day counts it, so those leaves
+// are worked out again. Only rows that were or are a holiday's; like
+// rejudgeDays it never fails the save itself.
+async function recomputeHolidayLeaves(...rows) {
+  const seen = new Set();
+  for (const { employee, date, holiday } of rows) {
+    if (!holiday) continue;
+    const key = `${employee}_${date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await recomputeLeavesAfterHolidayChange(employee, date);
+    } catch (err) {
+      console.error('[shifts] recomputing leaves for a holiday failed', key, err);
+    }
+  }
+}
+
 // Shared by the single PATCH and the bulk PATCH below: applies `changes` to
 // one shift after checking it won't overlap another scheduled shift for the
 // same employee/day. Throws { status, message } on conflict/not-found so both
@@ -151,10 +172,16 @@ async function applyShiftUpdate(id, changes) {
     if (effectiveDate !== date) effectiveChanges = { ...changes, date: effectiveDate };
   }
 
-  const before = { employee: current.employee, date: current.date };
+  const before = { employee: current.employee, date: current.date, holiday: current.holiday };
   Object.assign(current, effectiveChanges);
   await current.save();
-  await rejudgeDays(before, { employee: current.employee, date: current.date });
+  const after = { employee: current.employee, date: current.date, holiday: current.holiday };
+  await rejudgeDays(before, after);
+  // A holiday row on either side: the day's leaves follow it (both sides —
+  // the old day may have stopped being a closure, the new one started).
+  if (before.holiday || after.holiday) {
+    await recomputeHolidayLeaves({ ...before, holiday: true }, { ...after, holiday: true });
+  }
   return current;
 }
 
@@ -236,6 +263,7 @@ router.post('/', authenticate, requireRole('admin', 'manager'), async (req, res,
     }
     const item = await Shift.create({ ...req.body, date: effectiveDate });
     await rejudgeDays({ employee: item.employee, date: item.date });
+    await recomputeHolidayLeaves({ employee: item.employee, date: item.date, holiday: item.holiday });
     const populated = await item.populate(SHIFT_POPULATE);
     res.status(201).json(populated);
   } catch (err) {
@@ -279,6 +307,7 @@ router.delete('/:id', authenticate, requireRole('admin', 'manager'), async (req,
     const item = await Shift.findByIdAndDelete(req.params.id);
     if (!item) return res.status(404).json({ message: 'Not found' });
     await rejudgeDays({ employee: item.employee, date: item.date });
+    await recomputeHolidayLeaves({ employee: item.employee, date: item.date, holiday: item.holiday });
     res.json({ id: req.params.id });
   } catch (err) {
     next(err);

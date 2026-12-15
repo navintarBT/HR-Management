@@ -5,6 +5,7 @@ const Leave = require('../models/Leave');
 const Shift = require('../models/Shift');
 const ShiftSwapRequest = require('../models/ShiftSwapRequest');
 const Department = require('../models/Department');
+require('../models/Position'); // populated by /data-quality/:key
 const Holiday = require('../models/Holiday');
 const ScheduledPositionSwap = require('../models/ScheduledPositionSwap');
 const ShiftChangeLog = require('../models/ShiftChangeLog');
@@ -205,7 +206,7 @@ router.get('/department-day', authenticate, requireRole('admin', 'manager'), asy
       Shift.find({ date, employee: { $in: ids } }, 'employee status startTime endTime coveringFor').lean(),
       Leave.find(
         { status: 'approved', employee: { $in: ids }, startDate: { $lte: dayEnd }, endDate: { $gte: dayStart } },
-        'employee type restDayOverlaps'
+        'employee type restDayOverlaps overQuotaDays'
       ).lean(),
       Holiday.findOne({ date }, 'name').lean(),
       loadRestDaySchedules(ids, date, date),
@@ -242,6 +243,8 @@ router.get('/department-day', authenticate, requireRole('admin', 'manager'), asy
       const scanned = !!daily && (!!daily.firstIn || !!daily.lastOut);
       const restOverlap = leave && (leave.restDayOverlaps ?? []).find((o) => o.date === date);
 
+      // A leave day past the year's ວັນພັກປະຈຳປີ is an absence (leaveDeduction.js).
+      if (leave && (leave.overQuotaDays ?? []).some((o) => o.date === date)) return { bucket: 'absent', note: 'ລາເກີນສິດ' };
       if (leave && !restOverlap) return { bucket: 'leave', leaveType: leave.type, note: scanned ? 'ມີການສະແກນ' : undefined };
 
       const restReason = restOverlap
@@ -380,53 +383,49 @@ router.get('/org-composition', authenticate, requireRole('admin', 'manager'), as
   }
 });
 
-// Counts-only data-completeness gaps — deliberately never returns names or
-// any other identifying detail (salary/leave-balance in particular ride on
-// the same Employee document as pay info, so this stays a single combined
-// count, same precedent as every other salary-adjacent surface in this app).
-// Mongo's `{field: null}` matches both a missing field and one explicitly
-// set to null, so no schema change was needed to compute any of this.
+// Data-completeness gaps: who's missing what. Mongo's `{field: null}` matches
+// both a missing field and one explicitly set to null. Each check's people can
+// be listed too (asked for 2026-12-15, to go straight to their ແກ້ໄຂ) — it used
+// to be counts only, kept away from names because of pay info, but GET
+// /employees already gives these same roles every field, salary included, and
+// the list below carries no pay figure, only who's missing one.
+const ACTIVE = { status: 'active' };
+const DATA_QUALITY_CHECKS = {
+  missingPosition: { ...ACTIVE, position: null },
+  missingDepartment: { ...ACTIVE, department: null },
+  missingHireDate: { ...ACTIVE, hireDate: null },
+  missingEmploymentType: { ...ACTIVE, employmentType: null },
+  missingEmail: { ...ACTIVE, $or: [{ email: null }, { email: '' }] },
+  missingReportingLine: { ...ACTIVE, supervisor: null, positionHead: null },
+  missingRestDay: { ...ACTIVE, $or: [{ defaultRestDay: null }, { defaultRestDay: [] }] },
+  missingDeviceCode: { ...ACTIVE, deviceUserId: null },
+  stuckDrafts: { status: 'draft' },
+  resignedNoTerminationDate: { status: 'resigned', terminationDate: null },
+  // Apart since ວັນພັກປະຈຳປີ became 15 when blank (utils/leaveDeduction.js).
+  missingSalary: { ...ACTIVE, salary: null },
+  missingAnnualLeaveDays: { ...ACTIVE, annualLeaveDays: null },
+};
+
 router.get('/data-quality', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
   try {
-    const active = { status: 'active' };
-    const [
-      missingPosition,
-      missingDepartment,
-      missingHireDate,
-      missingEmploymentType,
-      missingEmail,
-      missingReportingLine,
-      missingRestDay,
-      missingDeviceCode,
-      stuckDrafts,
-      resignedNoTerminationDate,
-      missingPayInfo,
-    ] = await Promise.all([
-      Employee.countDocuments({ ...active, position: null }),
-      Employee.countDocuments({ ...active, department: null }),
-      Employee.countDocuments({ ...active, hireDate: null }),
-      Employee.countDocuments({ ...active, employmentType: null }),
-      Employee.countDocuments({ ...active, $or: [{ email: null }, { email: '' }] }),
-      Employee.countDocuments({ ...active, supervisor: null, positionHead: null }),
-      Employee.countDocuments({ ...active, $or: [{ defaultRestDay: null }, { defaultRestDay: [] }] }),
-      Employee.countDocuments({ ...active, deviceUserId: null }),
-      Employee.countDocuments({ status: 'draft' }),
-      Employee.countDocuments({ status: 'resigned', terminationDate: null }),
-      Employee.countDocuments({ ...active, $or: [{ salary: null }, { annualLeaveDays: null }] }),
-    ]);
-    res.json({
-      missingPosition,
-      missingDepartment,
-      missingHireDate,
-      missingEmploymentType,
-      missingEmail,
-      missingReportingLine,
-      missingRestDay,
-      missingDeviceCode,
-      stuckDrafts,
-      resignedNoTerminationDate,
-      missingPayInfo,
-    });
+    const keys = Object.keys(DATA_QUALITY_CHECKS);
+    const counts = await Promise.all(keys.map((k) => Employee.countDocuments(DATA_QUALITY_CHECKS[k])));
+    res.json(Object.fromEntries(keys.map((k, i) => [k, counts[i]])));
+  } catch (err) {
+    next(err);
+  }
+});
+
+// The people one check finds — who they are and where they work, nothing else.
+router.get('/data-quality/:key', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
+  try {
+    const filter = DATA_QUALITY_CHECKS[req.params.key];
+    if (!filter) return res.status(404).json({ message: 'Unknown check' });
+    const people = await Employee.find(filter, 'employeeCode firstName lastName status department position')
+      .populate('department position', 'name')
+      .sort({ employeeCode: 1 })
+      .lean();
+    res.json(people);
   } catch (err) {
     next(err);
   }

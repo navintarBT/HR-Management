@@ -44,6 +44,12 @@ async function severityFieldsForAbsence(employeeId, dateKey) {
   return { absenceSeverity: employee ? severityUnderRules(employee, dateKey) : null, absenceSeveritySetAt: new Date(), absenceSeverityByEmail: null };
 }
 
+// One employee with the fields severityUnderRules reads (leaveDeduction.js
+// uses it for leave days past the year's ວັນພັກປະຈຳປີ).
+async function loadRuleEmployee(employeeId) {
+  return Employee.findById(employeeId, RULE_FIELDS).populate('position', POSITION_RULE_FIELDS).lean();
+}
+
 async function loadEmployeesById(query, extraFields = '') {
   const employees = await Employee.find(query, `${RULE_FIELDS} ${extraFields}`).populate('position', POSITION_RULE_FIELDS).lean();
   return new Map(employees.map((e) => [String(e._id), e]));
@@ -119,4 +125,4 @@ async function reapplyAbsenceSeverity({ from, to, employeeIds, positionIds, appl
   return changes;
 }
 
-module.exports = { severityUnderRules, severityFieldsForAbsence, lockUnlockedAbsences, reapplyAbsenceSeverity, CLEARED_SEVERITY };
+module.exports = { severityUnderRules, severityFieldsForAbsence, loadRuleEmployee, lockUnlockedAbsences, reapplyAbsenceSeverity, CLEARED_SEVERITY };

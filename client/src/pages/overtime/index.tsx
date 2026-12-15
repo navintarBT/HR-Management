@@ -303,8 +303,9 @@ const OT_OUTPUT_COLUMNS: SummaryColumn<OvertimeRow>[] = [
       return { text: otHoursText(h), cell: { value: h, numFmt: OT_HOURS_FORMAT } };
     },
   },
-  { header: 'ເຫດຜົນ', printWidth: 170, sheetWidth: 30, text: true, value: (ot) => ({ text: ot.reason || '-' }) },
-  { header: 'ຜູ້ອະນຸມັດ', printWidth: 130, sheetWidth: 22, value: (ot) => ({ text: ot.approver && typeof ot.approver === 'object' ? employeeName(ot.approver as Employee) : '-' }) },
+  { header: 'ເຫດຜົນ', printWidth: 160, sheetWidth: 30, text: true, value: (ot) => ({ text: ot.reason || '-' }) },
+  { header: 'ຜູ້ສະເໜີ', printWidth: 120, sheetWidth: 22, value: (ot) => ({ text: employeeName(ot.proposedBy) }) },
+  { header: 'ຜູ້ອະນຸມັດ', printWidth: 120, sheetWidth: 22, value: (ot) => ({ text: employeeName(ot.approver) }) },
   { header: 'ໝາຍເຫດ', printWidth: 130, sheetWidth: 26, text: true, value: (ot) => ({ text: ot.note || '' }) },
   { header: 'ສະຖານະ', printWidth: 80, sheetWidth: 13, value: (ot) => requestStatusText(ot.status) },
 ];
@@ -460,6 +461,7 @@ export const OvertimeDetailList: React.FC = () => {
       time: [dayjs(record.startTime, 'HH:mm'), dayjs(record.endTime, 'HH:mm')],
       reason: record.reason,
       note: record.note,
+      proposedBy: idOf(record.proposedBy),
       approver: idOf(record.approver),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -511,7 +513,7 @@ export const OvertimeDetailList: React.FC = () => {
           render={(_, record: Overtime) => (typeof record.employee === 'object' ? record.employee?.employeeCode : undefined) || '-'}
         />
         <Table.Column title="ວັນທີ່/ເດືອນ/ປີ" width={120} render={(_, record: Overtime) => dayjs(record.date).format('DD/MM/YYYY')} />
-        <Table.Column title="ຜູ້ສະເໜີ" width={160} render={(_, record: Overtime) => employeeName(record.employee as Employee)} />
+        <Table.Column title="ຊື່" width={160} render={(_, record: Overtime) => employeeName(record.employee as Employee)} />
         <Table.Column
           title="ພະແນກ"
           width={130}
@@ -545,6 +547,7 @@ export const OvertimeDetailList: React.FC = () => {
           render={(_, record: Overtime) => otHoursText(computeHours(record.startTime, record.endTime))}
         />
         <Table.Column title="ເຫດຜົນ" dataIndex="reason" width={180} ellipsis />
+        <Table.Column title="ຜູ້ສະເໜີ" width={150} render={(_, record: Overtime) => employeeName(record.proposedBy as Employee)} />
         <Table.Column title="ຜູ້ອະນຸມັດ" width={150} render={(_, record: Overtime) => employeeName(record.approver as Employee)} />
         <Table.Column title="ໝາຍເຫດ" dataIndex="note" width={150} ellipsis />
         <Table.Column title="ສະຖານະ" dataIndex="status" width={110} render={(v) => <OvertimeStatusTag status={v} />} />
@@ -578,6 +581,10 @@ export const OvertimeDetailList: React.FC = () => {
         <Form {...formProps} onFinish={submitCreate} layout="vertical">
           <Form.Item label="ພະນັກງານ" name="employee" rules={[{ required: true, message: 'ກະລຸນາເລືອກພະນັກງານ' }]}>
             <Select {...withTextFilter(employeeSelect)} placeholder="ຄົ້ນຫາດ້ວຍລະຫັດ ຫຼື ຊື່" />
+          </Form.Item>
+          {/* Left empty, the server fills in the logged-in user's employee, if the account has one. */}
+          <Form.Item label="ຜູ້ສະເໜີ" name="proposedBy" initialValue={idOf(identity?.employee ?? undefined)}>
+            <Select {...withTextFilter(employeeSelect)} allowClear placeholder="ຄົ້ນຫາດ້ວຍລະຫັດ ຫຼື ຊື່" />
           </Form.Item>
           <Form.Item label="ຜູ້ອະນຸມັດ" name="approver" rules={notSelfApprover(createEmployeeId)}>
             <Select {...withTextFilter(employeeSelect)} allowClear placeholder="ຄົ້ນຫາດ້ວຍລະຫັດ ຫຼື ຊື່" />
@@ -644,6 +651,9 @@ export const OvertimeDetailList: React.FC = () => {
         <Form {...editFormProps} onFinish={submitEdit} layout="vertical">
           <Form.Item label="ພະນັກງານ" name="employee" rules={[{ required: true, message: 'ກະລຸນາເລືອກພະນັກງານ' }]}>
             <Select {...withTextFilter(employeeSelect)} placeholder="ຄົ້ນຫາດ້ວຍລະຫັດ ຫຼື ຊື່" />
+          </Form.Item>
+          <Form.Item label="ຜູ້ສະເໜີ" name="proposedBy">
+            <Select {...withTextFilter(employeeSelect)} allowClear placeholder="ຄົ້ນຫາດ້ວຍລະຫັດ ຫຼື ຊື່" />
           </Form.Item>
           <Form.Item label="ຜູ້ອະນຸມັດ" name="approver" rules={notSelfApprover(editEmployeeId)}>
             <Select {...withTextFilter(employeeSelect)} allowClear placeholder="ຄົ້ນຫາດ້ວຍລະຫັດ ຫຼື ຊື່" />

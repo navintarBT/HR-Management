@@ -6,7 +6,7 @@ const overtimeSchema = new mongoose.Schema(
     date: { type: Date, required: true },
     startTime: { type: String, required: true }, // HH:mm
     endTime: { type: String, required: true }, // HH:mm
-    proposedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' }, // whoever filed this OT — set from the logged-in user, not hand-picked
+    proposedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' }, // ຜູ້ສະເໜີ — picked on the form; empty falls back to the logged-in user's employee
     reason: { type: String, trim: true },
     status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
     approver: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee' },

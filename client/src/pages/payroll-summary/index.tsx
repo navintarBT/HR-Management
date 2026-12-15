@@ -23,6 +23,7 @@ import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
 import { groupRestRowsByEmployee, restDaysOn } from '../../utils/restDays';
 import { regularShiftHours } from '../../utils/shiftHistory';
 import { followsIrregularRule } from '../../utils/substituteRule';
+import { annualLeaveQuota } from '../../utils/leaveQuota';
 import { DayDetailModal, type DayFacts } from './DayDetailModal';
 import { downloadCsv, downloadXlsx, type SheetSpec } from '../../utils/exportSheet';
 import {
@@ -183,9 +184,11 @@ function otMinutesOf(ot: Overtime): number {
 // counts them in. Lets a leave that crosses into another month count in each
 // month only by the days that fall in it — its full totals used to land in
 // every month it touched (a 4-day leave over a month end was charged 8).
+// Its days past the year's ວັນພັກປະຈຳປີ (overQuotaDays, always its last ones)
+// are absences instead — neither kind (overQuotaSeverity below).
 type LeaveDayKind = 'grace' | 'charged';
 function leaveDayKinds(leave: Leave): Map<string, LeaveDayKind> {
-  const restOverlaps = new Set((leave.restDayOverlaps ?? []).map((o) => o.date));
+  const restOverlaps = new Set([...(leave.restDayOverlaps ?? []), ...(leave.overQuotaDays ?? [])].map((o) => o.date));
   const kinds = new Map<string, LeaveDayKind>();
   let grace = leave.deductDaysX2 ?? 0;
   let charged = leave.deductDaysX1 ?? 0;
@@ -660,6 +663,13 @@ const PayrollSummaryGrid: React.FC = () => {
   const findCoveringLeave = (emp: Employee, dateKey: string) =>
     leaves.find((l) => idOf(l.employee) === emp._id && toDateKey(l.startDate) <= dateKey && toDateKey(l.endDate) >= dateKey);
   const leaveKindsById = useMemo(() => new Map(leaves.map((l) => [l._id, leaveDayKinds(l)])), [leaves]);
+  // A leave day past the year's ວັນພັກປະຈຳປີ: counted as ຂາດວຽກ at the tier the
+  // server locked onto it (asked for 2026-12-15) — `${employee}_${date}` → tier.
+  const overQuotaSeverity = useMemo(() => {
+    const map = new Map<string, 'X2' | 'X3' | null>();
+    for (const l of leaves) for (const o of l.overQuotaDays ?? []) map.set(`${idOf(l.employee)}_${o.date}`, o.severity ?? null);
+    return map;
+  }, [leaves]);
   const leaveDayKind = (leave: Leave | undefined, dateKey: string) => (leave ? leaveKindsById.get(leave._id)?.get(dateKey) : undefined);
 
   // Pay runs only up to the resignation date; days after it count as neither
@@ -700,7 +710,8 @@ const PayrollSummaryGrid: React.FC = () => {
     const coveringLeave = findCoveringLeave(emp, dateKey);
     if (coveringLeave) {
       const isRestOverlap = (coveringLeave.restDayOverlaps ?? []).some((o) => o.date === dateKey);
-      return isRestOverlap ? 'rest' : 'leave';
+      if (isRestOverlap) return 'rest';
+      return overQuotaSeverity.has(`${emp._id}_${dateKey}`) ? 'absent' : 'leave';
     }
     const key = `${emp._id}_${dateKey}`;
     if (scheduledSet.has(key)) return 'work';
@@ -750,6 +761,8 @@ const PayrollSummaryGrid: React.FC = () => {
   // position move rewrite months already paid. The live rule below is only a
   // fallback for an absence not locked yet.
   const noAbsenceSeverityFor = (emp: Employee, dateKey: string, dow: number): 'X2' | 'X3' | null => {
+    const overQuota = overQuotaSeverity.get(`${emp._id}_${dateKey}`);
+    if (overQuota !== undefined) return overQuota;
     const absence = absentSet.get(`${emp._id}_${dateKey}`);
     if (absence?.absenceSeveritySetAt) return absence.absenceSeverity ?? null;
     const position = emp.position && typeof emp.position === 'object' ? emp.position : undefined;
@@ -822,6 +835,8 @@ const PayrollSummaryGrid: React.FC = () => {
       if (overlap) {
         const what = overlap.type === 'holiday' ? `ວັນຮ້ານປິດ${overlap.holidayName ? ` (${overlap.holidayName})` : ''}` : 'ວັນພັກປະຈຳ';
         reasons.push(`ຢູ່ໃນໃບລາ ${span} ແຕ່ເປັນ${what} — ບໍ່ນັບເປັນມື້ລາ`);
+      } else if (overQuotaSeverity.has(key)) {
+        reasons.push(`${LEAVE_TYPE_TEXT[leave.type] ?? 'ລາ'} ${span} · ມື້ນີ້ເກີນວັນພັກປະຈຳປີ (${annualLeaveQuota(emp)} ມື້) — ນັບເປັນມື້ຂາດ`);
       } else {
         const today = leaveDayKind(leave, dateKey) === 'grace' ? 'ຍັງຟຣີ (ປ)' : `ຕັດ ${leave.deductAmount ?? '-'}`;
         reasons.push(`${LEAVE_TYPE_TEXT[leave.type] ?? 'ລາ'} ${span} · ມື້ນີ້${today}`);

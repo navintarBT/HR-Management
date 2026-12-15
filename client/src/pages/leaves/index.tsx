@@ -10,6 +10,7 @@ import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
 import { DAYS_FORMAT, MONEY_FORMAT, periodLabelOf, useSummaryOutput, type SummaryColumn } from './summaryOutput';
+import { OUT_OF_LEAVE_COLOR, OUT_OF_LEAVE_TEXT, annualLeaveQuota, formatOverQuotaDays } from '../../utils/leaveQuota';
 
 const { RangePicker } = DatePicker;
 
@@ -38,9 +39,12 @@ function hasCompletedOneYear(hireDate?: string) {
 // branch always sets it to exactly 0. When billableDays itself is 0, both
 // branches produce the same (0, 0) pair — indistinguishable, but harmless
 // since the deduction is 0 either way — so that one edge case falls back to
-// today's live status just to show *something* plausible.
+// today's live status just to show *something* plausible. Days past the
+// year's ວັນພັກປະຈຳປີ (overQuotaDays) are in neither field, so only the days
+// within it count here.
 function wasCompletedOneYearForRecord(record: Leave, hireDate?: string) {
-  if (!record.billableDays) return hasCompletedOneYear(hireDate);
+  const withinQuota = (record.billableDays ?? 0) - (record.overQuotaDays?.length ?? 0);
+  if (withinQuota <= 0) return hasCompletedOneYear(hireDate);
   return (record.deductDaysX2 ?? 0) > 0;
 }
 
@@ -224,17 +228,15 @@ export const LeaveSummaryGrid: React.FC = () => {
         return { text: money > 0 ? money.toLocaleString() : '-', cell: { value: money, numFmt: MONEY_FORMAT }, bold: money > 0 };
       },
     },
-    { header: 'ວັນພັກປະຈຳປີ', printWidth: 85, sheetWidth: 12, value: (emp) => (emp.annualLeaveDays != null ? days(emp.annualLeaveDays) : { text: '-' }) },
+    { header: 'ວັນພັກປະຈຳປີ', printWidth: 85, sheetWidth: 12, value: (emp) => days(annualLeaveQuota(emp)) },
     { header: 'ລາໄປແລ້ວປີນີ້', printWidth: 85, sheetWidth: 12, value: (emp) => days(usedDaysByEmployee[emp._id] ?? 0) },
     {
       header: 'ຍັງເຫຼືອ',
       printWidth: 75,
       sheetWidth: 10,
       value: (emp) => {
-        const total = emp.annualLeaveDays;
-        if (total == null) return { text: '-' };
-        const remaining = total - (usedDaysByEmployee[emp._id] ?? 0);
-        return { ...days(remaining), ...(remaining < 0 ? { color: '#CF1322' } : {}) };
+        const remaining = annualLeaveQuota(emp) - (usedDaysByEmployee[emp._id] ?? 0);
+        return remaining < 0 ? { text: OUT_OF_LEAVE_TEXT, color: OUT_OF_LEAVE_COLOR } : days(remaining);
       },
     },
   ];
@@ -308,17 +310,15 @@ export const LeaveSummaryGrid: React.FC = () => {
         <Table.Column
           title="ວັນພັກປະຈຳປີ"
           width={110}
-          render={(_, emp: Employee) => (emp.annualLeaveDays != null ? `${emp.annualLeaveDays} ມື້` : '-')}
+          render={(_, emp: Employee) => `${annualLeaveQuota(emp)} ມື້`}
         />
         <Table.Column title="ລາໄປແລ້ວປີນີ້" width={110} render={(_, emp: Employee) => `${usedDaysByEmployee[emp._id] ?? 0} ມື້`} />
         <Table.Column
           title="ຍັງເຫຼືອ"
           width={100}
           render={(_, emp: Employee) => {
-            const total = emp.annualLeaveDays;
-            if (total == null) return '-';
-            const remaining = total - (usedDaysByEmployee[emp._id] ?? 0);
-            return <Typography.Text type={remaining < 0 ? 'danger' : undefined}>{remaining} ມື້</Typography.Text>;
+            const remaining = annualLeaveQuota(emp) - (usedDaysByEmployee[emp._id] ?? 0);
+            return remaining < 0 ? <Typography.Text type="danger">{OUT_OF_LEAVE_TEXT}</Typography.Text> : `${remaining} ມື້`;
           }}
         />
       </Table>
@@ -612,10 +612,8 @@ export const LeaveDetailList: React.FC = () => {
       printWidth: 46,
       sheetWidth: 10,
       value: (r) => {
-        const total = r.employee.annualLeaveDays;
-        if (total == null) return { text: '-' };
-        const remaining = total - usedOf(r);
-        return { ...daysValue(remaining), ...(remaining < 0 ? { color: '#CF1322' } : {}) };
+        const remaining = annualLeaveQuota(r.employee) - usedOf(r);
+        return remaining < 0 ? { text: OUT_OF_LEAVE_TEXT, color: OUT_OF_LEAVE_COLOR } : daysValue(remaining);
       },
     },
     { header: 'ມື້ທີ່ຕ້ອງຕັດເງີນ x1', printWidth: 52, sheetWidth: 12, value: (r) => daysValue(r.deductDaysX1) },
@@ -632,7 +630,9 @@ export const LeaveDetailList: React.FC = () => {
       printWidth: 95,
       sheetWidth: 34,
       text: true,
-      value: (r) => ({ text: [formatRestDayOverlaps(r.restDayOverlaps), r.deductNote, r.recalcNote].filter(Boolean).join(' — ') || '-' }),
+      value: (r) => ({
+        text: [formatOverQuotaDays(r.overQuotaDays), formatRestDayOverlaps(r.restDayOverlaps), r.deductNote, r.recalcNote].filter(Boolean).join(' — ') || '-',
+      }),
     },
     { header: 'ສະຖານະ', printWidth: 66, sheetWidth: 13, value: (r) => requestStatusText(r.status) },
   ];
@@ -845,11 +845,10 @@ export const LeaveDetailList: React.FC = () => {
           title="ຍັງຈັກມື້"
           width={100}
           render={(_, record: Leave) => {
-            const total = typeof record.employee === 'object' ? record.employee?.annualLeaveDays : undefined;
-            if (total == null) return '-';
+            if (typeof record.employee !== 'object') return '-';
             const used = usedDaysByEmployee[idOf(record.employee) ?? ''] ?? 0;
-            const remaining = total - used;
-            return <Typography.Text type={remaining < 0 ? 'danger' : undefined}>{remaining} ມື້</Typography.Text>;
+            const remaining = annualLeaveQuota(record.employee) - used;
+            return remaining < 0 ? <Typography.Text type="danger">{OUT_OF_LEAVE_TEXT}</Typography.Text> : `${remaining} ມື້`;
           }}
         />
         <Table.Column
@@ -873,8 +872,15 @@ export const LeaveDetailList: React.FC = () => {
           width={220}
           ellipsis
           render={(_, record: Leave) => {
+            const over = formatOverQuotaDays(record.overQuotaDays);
             const parts = [formatRestDayOverlaps(record.restDayOverlaps), record.deductNote, record.recalcNote].filter(Boolean);
-            return parts.length ? parts.join(' — ') : '-';
+            if (!over) return parts.length ? parts.join(' — ') : '-';
+            return (
+              <Tooltip title={[over, ...parts].join(' — ')}>
+                <Typography.Text type="danger">{over}</Typography.Text>
+                {parts.length ? ` — ${parts.join(' — ')}` : ''}
+              </Tooltip>
+            );
           }}
         />
         <Table.Column title="ສະຖານະ" dataIndex="status" width={110} render={(v) => <LeaveStatusTag status={v} />} />

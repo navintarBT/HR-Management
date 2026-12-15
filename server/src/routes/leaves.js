@@ -4,7 +4,7 @@ const Leave = require('../models/Leave');
 const Employee = require('../models/Employee');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { refreshLeaveDay, toDateKey } = require('../utils/attendanceProcessor');
-const { getAnniversary, computeDeductionFields } = require('../utils/leaveDeduction');
+const { getAnniversary, computeDeductionFields, recomputeLeavesAfterQuotaChange } = require('../utils/leaveDeduction');
 
 const router = express.Router();
 
@@ -133,6 +133,19 @@ async function refreshLeaveDays(employeeId, ranges) {
   }
 }
 
+// A leave was added, moved, approved, refused or removed: the employee's
+// later leaves may now run past (or back within) the year's ວັນພັກປະຈຳປີ
+// (leaveDeduction.js recomputeLeavesAfterQuotaChange). The leave itself is
+// already saved, so a failure here is logged rather than failing the request.
+async function recomputeLaterLeaves(employeeId, fromDates, excludeIds = []) {
+  try {
+    const first = fromDates.map((d) => new Date(d)).sort((a, b) => a - b)[0];
+    if (first) await recomputeLeavesAfterQuotaChange(employeeId, first, 'ໃບລາກ່ອນໜ້າປ່ຽນ', { excludeIds });
+  } catch (err) {
+    console.error('[leaves] recompute later leaves failed', err);
+  }
+}
+
 router.get('/', authenticate, async (req, res, next) => {
   try {
     const { query, _start, _end, _sort, _order } = scopedQuery(req);
@@ -189,10 +202,16 @@ router.post('/', authenticate, async (req, res, next) => {
       const beforePayload = { ...payload, ...split.before, splitGroupId: groupId, splitPart: 'before' };
       const afterPayload = { ...payload, ...split.after, splitGroupId: groupId, splitPart: 'after' };
       Object.assign(beforePayload, await computeDeductionFields(employee, beforePayload.startDate, beforePayload.endDate, false, beforePayload.deductAmount));
-      Object.assign(afterPayload, await computeDeductionFields(employee, afterPayload.startDate, afterPayload.endDate, true, afterPayload.deductAmount));
+      Object.assign(
+        afterPayload,
+        await computeDeductionFields(employee, afterPayload.startDate, afterPayload.endDate, true, afterPayload.deductAmount, {
+          alsoUsedBefore: beforePayload.billableDays,
+        })
+      );
 
       const [beforeItem, afterItem] = await Leave.create([beforePayload, afterPayload]);
       await refreshLeaveDays(beforeItem.employee, [beforeItem, afterItem]);
+      await recomputeLaterLeaves(beforeItem.employee, [beforeItem.startDate], [beforeItem._id, afterItem._id]);
       const populated = await beforeItem.populate([{ path: 'employee', populate: 'department position' }, { path: 'approver' }]);
       return res.status(201).json(attachDeductionAmount(populated));
     }
@@ -201,6 +220,7 @@ router.post('/', authenticate, async (req, res, next) => {
 
     const item = await Leave.create(payload);
     await refreshLeaveDays(item.employee, [item]);
+    await recomputeLaterLeaves(item.employee, [item.startDate], [item._id]);
     const populated = await item.populate([{ path: 'employee', populate: 'department position' }, { path: 'approver' }]);
     res.status(201).json(attachDeductionAmount(populated));
   } catch (err) {
@@ -223,6 +243,8 @@ router.post('/', authenticate, async (req, res, next) => {
 // the admin of this when editing a split half. Returns the new 'after' half
 // it created, if any; the caller brings the days in line afterwards.
 async function applyDateChange(item, sibling, nextPayload, employee) {
+  // The leave itself is still saved with its old dates: not counted as used.
+  const quota = { excludeIds: [item._id], previousOverQuota: [...(item.overQuotaDays ?? []), ...(sibling?.overQuotaDays ?? [])] };
   if (sibling) {
     await Leave.deleteOne({ _id: sibling._id });
     nextPayload.splitGroupId = null;
@@ -234,7 +256,7 @@ async function applyDateChange(item, sibling, nextPayload, employee) {
 
   const split = splitIfStraddling(employee, nextPayload.startDate, nextPayload.endDate);
   if (!split) {
-    Object.assign(nextPayload, await computeDeductionFields(employee, nextPayload.startDate, nextPayload.endDate, undefined, nextPayload.deductAmount));
+    Object.assign(nextPayload, await computeDeductionFields(employee, nextPayload.startDate, nextPayload.endDate, undefined, nextPayload.deductAmount, quota));
     return null;
   }
 
@@ -244,7 +266,7 @@ async function applyDateChange(item, sibling, nextPayload, employee) {
   Object.assign(
     nextPayload,
     split.before,
-    await computeDeductionFields(employee, split.before.startDate, split.before.endDate, false, nextPayload.deductAmount)
+    await computeDeductionFields(employee, split.before.startDate, split.before.endDate, false, nextPayload.deductAmount, quota)
   );
 
   const afterPayload = {
@@ -258,7 +280,14 @@ async function applyDateChange(item, sibling, nextPayload, employee) {
     splitPart: 'after',
     ...split.after,
   };
-  Object.assign(afterPayload, await computeDeductionFields(employee, split.after.startDate, split.after.endDate, true, nextPayload.deductAmount));
+  Object.assign(
+    afterPayload,
+    await computeDeductionFields(employee, split.after.startDate, split.after.endDate, true, nextPayload.deductAmount, {
+      ...quota,
+      // The 'before' half isn't saved yet; it counts as used once approved.
+      alsoUsedBefore: item.status === 'approved' ? nextPayload.billableDays : 0,
+    })
+  );
   return Leave.create(afterPayload);
 }
 
@@ -304,13 +333,17 @@ router.patch('/:id', authenticate, async (req, res, next) => {
     await ensureNoOverlappingLeave(nextPayload, sibling ? [item._id, sibling._id] : item._id);
 
     const datesChanged = toDateKey(nextPayload.startDate) !== toDateKey(oldStartDate) || toDateKey(nextPayload.endDate) !== toDateKey(oldEndDate);
+    const justComputed = [item._id];
     if (datesChanged) {
       // Dates actually moved, so the day-count-dependent fields need
       // recomputing — using tenure status as of THIS edit (freezing again
       // from this point forward), not whatever it was at original creation.
       const employee = await Employee.findById(item.employee);
       const createdAfter = await applyDateChange(item, sibling, nextPayload, employee);
-      if (createdAfter) touched.push(createdAfter);
+      if (createdAfter) {
+        touched.push(createdAfter);
+        justComputed.push(createdAfter._id);
+      }
     } else if (sibling && (sibling.reason !== nextPayload.reason || sibling.type !== nextPayload.type)) {
       // No date change, but a split pair's reason/type stay mirrored — it's
       // one real-life request split only for calculation purposes.
@@ -323,7 +356,10 @@ router.patch('/:id', authenticate, async (req, res, next) => {
     await item.save();
 
     // ລາ marks moved to the new dates — from the saved state (refreshLeaveDays).
-    if (datesChanged) await refreshLeaveDays(item.employee, [...touched, item]);
+    if (datesChanged) {
+      await refreshLeaveDays(item.employee, [...touched, item]);
+      await recomputeLaterLeaves(item.employee, [oldStartDate, item.startDate], justComputed);
+    }
 
     const populated = await item.populate([{ path: 'employee', populate: 'department position' }, { path: 'approver' }]);
     res.json(attachDeductionAmount(populated));
@@ -343,6 +379,7 @@ router.patch('/:id/approve', authenticate, requireRole('admin', 'manager'), asyn
     item.decidedAt = new Date();
     await item.save();
     await refreshLeaveDays(item.employee, [item]);
+    await recomputeLaterLeaves(item.employee, [item.startDate], [item._id]);
 
     const populated = await item.populate([{ path: 'employee', populate: 'department position' }, { path: 'approver' }]);
     res.json(attachDeductionAmount(populated));
@@ -361,6 +398,7 @@ router.patch('/:id/reject', authenticate, requireRole('admin', 'manager'), async
     item.approver = req.user.employeeId ? req.user.employeeId._id : undefined;
     item.decidedAt = new Date();
     await item.save();
+    await recomputeLaterLeaves(item.employee, [item.startDate], [item._id]);
 
     const populated = await item.populate([{ path: 'employee', populate: 'department position' }, { path: 'approver' }]);
     res.json(attachDeductionAmount(populated));
@@ -382,6 +420,7 @@ router.delete('/:id', authenticate, requireRole('admin'), async (req, res, next)
     }
     // Their days shouldn't stay stuck showing ລາ.
     await refreshLeaveDays(item.employee, removed);
+    await recomputeLaterLeaves(item.employee, [item.startDate]);
     res.json({ id: req.params.id });
   } catch (err) {
     next(err);

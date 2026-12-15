@@ -40,6 +40,19 @@ const leaveSchema = new mongoose.Schema(
         holidayName: { type: String, trim: true },
       },
     ],
+    // The days of this request past the year's ວັນພັກປະຈຳປີ (Employee
+    // .annualLeaveDays, 15 when blank), counted in date order over the
+    // year's approved leaves (asked for 2026-12-15). They're absences, not
+    // leave: not in deductDaysX1/X2, charged at `severity` — the ວັນຫ້າມຂາດ /
+    // ມື້ທຳມະດາ tier (utils/absenceSeverity.js), locked when the day first
+    // went over, like an absence's. Worked out in computeDeductionFields.
+    overQuotaDays: [
+      {
+        _id: false,
+        date: { type: String, required: true }, // YYYY-MM-DD
+        severity: { type: String, enum: ['X2', 'X3', null], default: null },
+      },
+    ],
     // Set only when this request's date range crossed the employee's own
     // 1-year-tenure anniversary — the request is then split into two linked
     // documents sharing the same splitGroupId (one 'before', one 'after' the
@@ -50,8 +63,9 @@ const leaveSchema = new mongoose.Schema(
     splitGroupId: { type: mongoose.Schema.Types.ObjectId, default: null },
     splitPart: { type: String, enum: ['before', 'after'], default: null },
     // Set when billableDays/x1/ປ were worked out again because the employee's
-    // rest day changed over this leave's dates (utils/leaveDeduction.js
-    // recomputeLeavesAfterRestChange) — what changed and when, for ໃບລາ.
+    // rest day changed, or a ວັນພັກຮ້ານ was set or removed, over this leave's
+    // dates (utils/leaveDeduction.js recomputeLeavesAfterRestChange /
+    // recomputeLeavesAfterHolidayChange) — what changed and when, for ໃບລາ.
     recalcNote: { type: String, trim: true, default: null },
   },
   { timestamps: true }

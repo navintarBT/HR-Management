@@ -63,6 +63,7 @@ import { palette, categorical, tint } from '../../theme/palette';
 import { AttendanceStatusTag, LeaveTypeTag, employeeStatusMap } from '../../components/StatusTags';
 import { REST_DAY_FROM_THE_START } from '../../utils/restDays';
 import { DepartmentDayReportCard } from './DepartmentDayReport';
+import { DataQualityTags, dataQualityEntries } from '../../components/DataQualityPanel';
 
 const CARD_RADIUS = 12;
 const CARD_BODY_PADDING = 20;
@@ -95,20 +96,6 @@ function formatDelta(delta: number, goodDirection: 'up' | 'down' | 'neutral', un
     </Typography.Text>
   );
 }
-
-const DATA_QUALITY_LABELS: Record<keyof DashboardDataQuality, string> = {
-  missingPosition: 'ບໍ່ມີຕຳແໜ່ງ',
-  missingDepartment: 'ບໍ່ມີພະແນກ',
-  missingHireDate: 'ບໍ່ມີວັນທີ່ເລີ່ມງານ',
-  missingEmploymentType: 'ບໍ່ມີປະເພດການຈ້າງ',
-  missingEmail: 'ບໍ່ມີອີເມວ',
-  missingReportingLine: 'ບໍ່ມີຫົວໜ້າງານ/ຕຳແໜ່ງ',
-  missingRestDay: 'ບໍ່ມີວັນພັກປະຈຳ',
-  missingDeviceCode: 'ບໍ່ມີລະຫັດສະແກນ',
-  stuckDrafts: 'ຍັງເປັນຮ່າງ (draft)',
-  resignedNoTerminationDate: 'ລາອອກແຕ່ບໍ່ມີວັນທີ່ອອກ',
-  missingPayInfo: 'ບໍ່ມີເງິນເດືອນ/ວັນພັກປະຈຳປີ',
-};
 
 const TREND_LABELS: Record<string, string> = { present: 'ມາເຮັດວຽກ', late: 'ມາຊ້າ', absent: 'ຂາດວຽກ', leave: 'ລາ' };
 
@@ -246,11 +233,7 @@ export const DashboardPage: React.FC = () => {
 
   const recentRestDayChanges = restDayHistoryQuery.data?.data ?? [];
 
-  const qualityEntries = quality
-    ? (Object.keys(DATA_QUALITY_LABELS) as (keyof DashboardDataQuality)[])
-        .map((key) => ({ key, label: DATA_QUALITY_LABELS[key], count: quality[key] }))
-        .filter((e) => e.count > 0)
-    : [];
+  const qualityEntries = dataQualityEntries(quality);
 
   type StatCard = { key: string; label: string; icon: React.ReactNode; color: string; value: React.ReactNode; sub?: React.ReactNode; muted?: boolean };
 
@@ -756,13 +739,7 @@ export const DashboardPage: React.FC = () => {
                   description={<Typography.Text type="success">ຂໍ້ມູນພະນັກງານຄົບຖ້ວນດີ ✓</Typography.Text>}
                 />
               ) : (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  {qualityEntries.map((e) => (
-                    <Tag key={e.key} color="warning">
-                      {e.label}: {e.count}
-                    </Tag>
-                  ))}
-                </div>
+                <DataQualityTags entries={qualityEntries} />
               )}
             </Card>
           </Col>

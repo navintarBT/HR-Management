@@ -13,7 +13,7 @@ const Device = require('../models/Device');
 const { APPROVED_DEVICE_FILTER } = require('../utils/deviceApproval');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { startOfChange, recordRestDayChange } = require('../utils/restDaySchedule');
-const { recomputeLeavesAfterRestChange } = require('../utils/leaveDeduction');
+const { recomputeLeavesAfterRestChange, recomputeLeavesAfterQuotaChange } = require('../utils/leaveDeduction');
 const { computeSubstituteTransitionUpdate } = require('../utils/substituteRule');
 const { resolveRestDayForEmployee } = require('../utils/restDayRules');
 const { queueDeleteUserCommand } = require('../utils/deviceCommands');
@@ -572,6 +572,14 @@ router.patch('/:id', authenticate, requireRole('admin'), async (req, res, next) 
         changedByEmail: req.user.email,
       });
       await runAfterSave('recompute leaves after a rest-day change', () => recomputeLeavesAfterRestChange(item._id, effectiveDate));
+    }
+
+    // A new ວັນພັກປະຈຳປີ moves which of this year's leave days run past it
+    // (leaveDeduction.js). Earlier years' leaves are left as they were.
+    if ('annualLeaveDays' in employeePayload && (employeePayload.annualLeaveDays ?? null) !== (current.annualLeaveDays ?? null)) {
+      await runAfterSave('recompute leaves after a ວັນພັກປະຈຳປີ change', () =>
+        recomputeLeavesAfterQuotaChange(item._id, new Date(new Date().getFullYear(), 0, 1), 'ວັນພັກປະຈຳປີປ່ຽນ')
+      );
     }
 
     if (['inactive', 'resigned', 'suspended'].includes(item.status)) {

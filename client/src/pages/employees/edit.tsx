@@ -14,6 +14,7 @@ import { usePositionsByDepartment } from '../../hooks/usePositionsByDepartment';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
 import { NAME_EN_MAX, NAME_EN_RULES } from '../../utils/nameEn';
 import { useAbsenceSeverityPrompt } from '../../components/AbsenceSeverityPrompt';
+import { DEFAULT_ANNUAL_LEAVE_DAYS } from '../../utils/leaveQuota';
 
 export const EmployeeEdit: React.FC = () => {
   const { list } = useNavigation();
@@ -503,8 +504,8 @@ export const EmployeeEdit: React.FC = () => {
             </Form.Item>
           </Col>
           <Col xs={24} md={12}>
-            <Form.Item label="ພັກປະຈຳປີ (ມື້)" name="annualLeaveDays">
-              <InputNumber style={{ width: '100%' }} min={0} />
+            <Form.Item label="ພັກປະຈຳປີ (ມື້)" name="annualLeaveDays" extra={`ປ່ອຍວ່າງ = ${DEFAULT_ANNUAL_LEAVE_DAYS} ມື້`}>
+              <InputNumber style={{ width: '100%' }} min={0} placeholder={String(DEFAULT_ANNUAL_LEAVE_DAYS)} />
             </Form.Item>
           </Col>
         </Row>

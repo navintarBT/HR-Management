@@ -221,6 +221,10 @@ export interface Leave {
   // (server/src/utils/leaveDeduction.js) — what changed, and when.
   recalcNote?: string | null;
   restDayOverlaps?: { date: string; type: 'personal' | 'holiday'; holidayName?: string }[];
+  // The days past the year's ວັນພັກປະຈຳປີ — absences, not leave: not in
+  // deductDaysX1/X2, charged at `severity` (ວັນຫ້າມຂາດ / ມື້ທຳມະດາ tier,
+  // locked by the server; utils/leaveQuota.ts).
+  overQuotaDays?: { date: string; severity?: 'X2' | 'X3' | null }[];
   // Set only when this request's dates crossed the employee's own 1-year
   // tenure anniversary — the server splits it into two linked records
   // sharing the same splitGroupId (one 'before', one 'after' the
@@ -651,7 +655,19 @@ export interface DashboardDataQuality {
   missingDeviceCode: number;
   stuckDrafts: number;
   resignedNoTerminationDate: number;
-  missingPayInfo: number;
+  missingSalary: number;
+  missingAnnualLeaveDays: number;
+}
+
+// One person a ຄວາມຄົບຖ້ວນຂອງຂໍ້ມູນ check found (GET /dashboard/data-quality/:key).
+export interface DataQualityPerson {
+  _id: string;
+  employeeCode?: string;
+  firstName?: string;
+  lastName?: string;
+  status: Employee['status'];
+  department?: { _id: string; name: string } | null;
+  position?: { _id: string; name: string } | null;
 }
 
 // An employee's photo evidence for one shift (their app at /me) — one for

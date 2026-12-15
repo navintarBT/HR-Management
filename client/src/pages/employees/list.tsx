@@ -10,6 +10,7 @@ import { EmployeeStatusTag } from '../../components/StatusTags';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { categorical } from '../../theme/palette';
 import { resolvePhotoUrl, axiosInstance, API_URL } from '../../providers/axios';
+import { DataQualityTags, useDataQuality } from '../../components/DataQualityPanel';
 
 export const EmployeeList: React.FC = () => {
   const { data: identity } = useGetIdentity<Identity>();
@@ -163,6 +164,8 @@ export const EmployeeList: React.FC = () => {
 
   const colorFor = (seed: string) => (seed ? categorical[seed.charCodeAt(seed.length - 1) % categorical.length] : categorical[0]);
   const { ref: toolbarRef, stackTop, offsetHeader } = useTableStickyOffset();
+  // Who's missing what (the dashboard's ຄວາມຄົບຖ້ວນຂອງຂໍ້ມູນ) — shown only while someone is.
+  const dataQuality = useDataQuality();
 
   return (
     <List
@@ -208,6 +211,11 @@ export const EmployeeList: React.FC = () => {
           </Card>
         </Col>
       </Row>
+      {dataQuality.allowed && dataQuality.entries.length > 0 && (
+        <Card size="small" title="ຂໍ້ມູນພະນັກງານທີ່ຍັງບໍ່ຄົບ (ກົດເພື່ອເບິ່ງລາຍຊື່)" style={{ marginBottom: 16 }}>
+          <DataQualityTags entries={dataQuality.entries} />
+        </Card>
+      )}
       <div ref={toolbarRef} style={{ position: 'sticky', top: stackTop, zIndex: 9, background: 'var(--app-surface-bg)', paddingBottom: 16 }}>
         <Space wrap>
           <Input.Search

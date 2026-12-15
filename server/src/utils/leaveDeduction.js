@@ -1,8 +1,14 @@
 const Leave = require('../models/Leave');
 const Employee = require('../models/Employee');
 const Shift = require('../models/Shift');
-const { toDateKey } = require('./attendanceProcessor');
+const { toDateKey, dayRange } = require('./attendanceProcessor');
 const { loadRestDaySchedules, restDaysOn } = require('./restDaySchedule');
+const { severityUnderRules, loadRuleEmployee } = require('./absenceSeverity');
+
+// ວັນພັກປະຈຳປີ when the employee's own is blank (asked for 2026-12-15: 176 of
+// 246 had none set, and the rule is "more than 15 days").
+const DEFAULT_ANNUAL_LEAVE_DAYS = 15;
+const annualLeaveQuota = (employee) => employee?.annualLeaveDays ?? DEFAULT_ANNUAL_LEAVE_DAYS;
 
 function getAnniversary(hireDate) {
   if (!hireDate) return null;
@@ -28,6 +34,34 @@ function dateKeysInRange(startDate, endDate) {
   return keys;
 }
 
+// Leave days already used this calendar year before `startDate`: the billable
+// days of the employee's approved leaves starting earlier that year — the
+// same count ລາໄປແລ້ວປີນີ້ shows (a leave belongs to the year it starts in).
+async function quotaDaysUsedBefore(employeeId, startDate, excludeIds = []) {
+  const startKey = toDateKey(startDate);
+  const query = {
+    employee: employeeId,
+    status: 'approved',
+    startDate: { $gte: new Date(`${startKey.slice(0, 4)}-01-01T00:00:00`), $lt: new Date(`${startKey}T00:00:00`) },
+  };
+  if (excludeIds.length) query._id = { $nin: excludeIds };
+  const leaves = await Leave.find(query, 'startDate endDate billableDays').lean();
+  return leaves.reduce((n, l) => n + (l.billableDays ?? dateKeysInRange(l.startDate, l.endDate).length), 0);
+}
+
+// The days past the year's ວັນພັກປະຈຳປີ, each with the tier an absence on it
+// costs (ວັນຫ້າມຂາດ / ມື້ທຳມະດາ, absenceSeverity.js) — locked the way an
+// absence's is: a day already on the list keeps its tier, only a new one is
+// read from today's rules.
+async function overQuotaEntries(employeeId, keys, previous) {
+  if (!keys.length) return [];
+  const kept = new Map((previous ?? []).map((o) => [o.date, o]));
+  const rules = keys.some((k) => !kept.has(k)) ? await loadRuleEmployee(employeeId) : null;
+  return keys.map((k) =>
+    kept.has(k) ? { date: k, severity: kept.get(k).severity ?? null } : { date: k, severity: rules ? severityUnderRules(rules, k) : null }
+  );
+}
+
 // ມື້ທີ່ຕ້ອງຕັດເງີນ x1 / ປ are computed ONCE — at creation, or again on an edit
 // that changes the dates — and then stored on the Leave document, never
 // recomputed on a later read. An employee's tenure status can change after
@@ -44,7 +78,14 @@ function dateKeysInRange(startDate, endDate) {
 // — ປ shows how many of those 3 free days this request actually used (capped
 // at 3, never higher), x1 shows only the excess beyond those 3 (monotonic:
 // max(0, billableDays − 3), never drops back down as billableDays grows).
-async function computeDeductionFields(employee, startDate, endDate, forceCompleted, currentDeductAmount) {
+// Leave past the year's ວັນພັກປະຈຳປີ (asked for 2026-12-15): billable days
+// count against it in date order, and the ones beyond it (overQuotaDays) are
+// absences, charged by the ວັນຫ້າມຂາດ / ມື້ທຳມະດາ rules like a real one, for
+// everyone whatever their tenure — so x1 / ປ above only cover the days
+// within it. `quota`: excludeIds (leaves not to count as used: this one, its
+// split sibling, while they're being rewritten), alsoUsedBefore (days of an
+// earlier half not saved yet), previousOverQuota (the tiers to keep).
+async function computeDeductionFields(employee, startDate, endDate, forceCompleted, currentDeductAmount, quota = {}) {
   const dateKeys = dateKeysInRange(startDate, endDate);
   const [overrides, schedules] = await Promise.all([
     Shift.find({ employee: employee._id, date: { $in: dateKeys } }, 'date status holiday').populate('holiday', 'name'),
@@ -74,7 +115,14 @@ async function computeDeductionFields(employee, startDate, endDate, forceComplet
     const dow = new Date(`${k}T00:00:00`).getDay();
     if (restDaysOn(restRows, employee.defaultRestDay, k).includes(dow)) restDayOverlaps.push({ date: k, type: 'personal' });
   }
-  const billableDays = dateKeys.length - restDayOverlaps.length;
+  const restKeys = new Set(restDayOverlaps.map((o) => o.date));
+  const billableKeys = dateKeys.filter((k) => !restKeys.has(k));
+  const billableDays = billableKeys.length;
+
+  const usedBefore = (await quotaDaysUsedBefore(employee._id, startDate, quota.excludeIds ?? [])) + (quota.alsoUsedBefore ?? 0);
+  const overKeys = billableKeys.slice(Math.max(0, annualLeaveQuota(employee) - usedBefore));
+  const overQuotaDays = await overQuotaEntries(employee._id, overKeys, quota.previousOverQuota);
+  const withinQuota = billableDays - overKeys.length;
 
   // The tenure check is always based on the LEAVE'S OWN dates, never on
   // "today" (the moment this happens to be processed) — a future-dated leave
@@ -91,14 +139,14 @@ async function computeDeductionFields(employee, startDate, endDate, forceComplet
   let deductDaysX1;
   let deductDaysX2;
   if (!completed) {
-    deductDaysX1 = billableDays;
+    deductDaysX1 = withinQuota;
     deductDaysX2 = 0;
   } else {
-    deductDaysX2 = Math.min(billableDays, 3);
-    deductDaysX1 = Math.max(0, billableDays - 3);
+    deductDaysX2 = Math.min(withinQuota, 3);
+    deductDaysX1 = Math.max(0, withinQuota - 3);
   }
 
-  const fields = { billableDays, deductDaysX1, deductDaysX2, restDayOverlaps };
+  const fields = { billableDays, deductDaysX1, deductDaysX2, restDayOverlaps, overQuotaDays };
   // x1 = 0 means there's nothing to deduct (still within the free days, or
   // not yet tenured long enough to owe anything either way) — the rate tier
   // is forced to X0 in that case, overriding whatever was picked, since any
@@ -116,24 +164,25 @@ async function computeDeductionFields(employee, startDate, endDate, forceComplet
 
 const sameOverlaps = (a, b) =>
   JSON.stringify((a ?? []).map((o) => [o.date, o.type])) === JSON.stringify((b ?? []).map((o) => [o.date, o.type]));
+const sameOverQuota = (a, b) =>
+  JSON.stringify((a ?? []).map((o) => [o.date, o.severity ?? null])) === JSON.stringify((b ?? []).map((o) => [o.date, o.severity ?? null]));
 
-// An employee's rest day changed from `fromKey` on — their pending/approved
-// leaves reaching that day are worked out again against it (which days are
-// rest days, so billable, x1 and ປ), keeping each half's tenure branch as it
-// was and the rate tier HR picked. One that had been forced to X0 (nothing to
-// deduct) gets X1 back if it now has days to deduct, instead of staying at a
-// zero rate. Each changed leave notes what moved, for ໃບລາ to show.
-async function recomputeLeavesAfterRestChange(employeeId, fromKey, now = new Date()) {
-  const leaves = await Leave.find({
-    employee: employeeId,
-    status: { $in: ['pending', 'approved'] },
-    endDate: { $gte: new Date(`${fromKey}T00:00:00`) },
-  });
+// The given pending/approved leaves are worked out again against the rest days
+// on file now (which days are rest days, so billable, x1 and ປ), keeping each
+// half's tenure branch as it was and the rate tier HR picked. One that had
+// been forced to X0 (nothing to deduct) gets X1 back if it now has days to
+// deduct, instead of staying at a zero rate. Each changed leave notes what
+// moved and why (`reason`), for ໃບລາ to show.
+async function recomputeLeaveDocs(leaves, reason, now) {
   if (!leaves.length) return 0;
-  const employee = await Employee.findById(employeeId);
-  if (!employee) return 0;
+  // Oldest first: each one's quota reads the leaves before it as saved.
+  leaves.sort((a, b) => new Date(a.startDate) - new Date(b.startDate));
+  const employees = await Employee.find({ _id: { $in: [...new Set(leaves.map((l) => String(l.employee)))] } });
+  const employeeById = new Map(employees.map((e) => [String(e._id), e]));
   let changed = 0;
   for (const leave of leaves) {
+    const employee = employeeById.get(String(leave.employee));
+    if (!employee) continue;
     const forceCompleted = leave.splitPart === 'before' ? false : leave.splitPart === 'after' ? true : undefined;
     // eslint-disable-next-line no-await-in-loop
     const fields = await computeDeductionFields(
@@ -141,17 +190,20 @@ async function recomputeLeavesAfterRestChange(employeeId, fromKey, now = new Dat
       leave.startDate,
       leave.endDate,
       forceCompleted,
-      leave.deductAmount === 'X0' ? undefined : leave.deductAmount
+      leave.deductAmount === 'X0' ? undefined : leave.deductAmount,
+      { excludeIds: [leave._id], previousOverQuota: leave.overQuotaDays }
     );
-    const before = { billable: leave.billableDays, x1: leave.deductDaysX1, x2: leave.deductDaysX2 };
+    const before = { billable: leave.billableDays, x1: leave.deductDaysX1, x2: leave.deductDaysX2, over: leave.overQuotaDays?.length ?? 0 };
     const same =
       before.billable === fields.billableDays &&
       before.x1 === fields.deductDaysX1 &&
       before.x2 === fields.deductDaysX2 &&
-      sameOverlaps(leave.restDayOverlaps, fields.restDayOverlaps);
+      sameOverlaps(leave.restDayOverlaps, fields.restDayOverlaps) &&
+      sameOverQuota(leave.overQuotaDays, fields.overQuotaDays);
     if (same) continue;
     Object.assign(leave, fields);
-    leave.recalcNote = `ຄິດໃໝ່ ${toDateKey(now)} ເພາະວັນພັກປ່ຽນ: ມື້ທີ່ນັບ ${before.billable ?? '-'}→${fields.billableDays}, x1 ${before.x1 ?? '-'}→${fields.deductDaysX1}, ປ ${before.x2 ?? '-'}→${fields.deductDaysX2}`;
+    const overNote = before.over !== fields.overQuotaDays.length ? `, ເກີນສິດລາ ${before.over}→${fields.overQuotaDays.length}` : '';
+    leave.recalcNote = `ຄິດໃໝ່ ${toDateKey(now)} ເພາະ${reason}: ມື້ທີ່ນັບ ${before.billable ?? '-'}→${fields.billableDays}, x1 ${before.x1 ?? '-'}→${fields.deductDaysX1}, ປ ${before.x2 ?? '-'}→${fields.deductDaysX2}${overNote}`;
     // eslint-disable-next-line no-await-in-loop
     await leave.save();
     changed += 1;
@@ -159,4 +211,56 @@ async function recomputeLeavesAfterRestChange(employeeId, fromKey, now = new Dat
   return changed;
 }
 
-module.exports = { getAnniversary, hasCompletedOneYear, computeDeductionFields, recomputeLeavesAfterRestChange };
+const OPEN_LEAVE = { $in: ['pending', 'approved'] };
+
+// An employee's rest day changed from `fromKey` on — their leaves reaching
+// that day are worked out again (recomputeLeaveDocs).
+async function recomputeLeavesAfterRestChange(employeeId, fromKey, now = new Date()) {
+  const leaves = await Leave.find({
+    employee: employeeId,
+    status: OPEN_LEAVE,
+    endDate: { $gte: new Date(`${fromKey}T00:00:00`) },
+  });
+  return recomputeLeaveDocs(leaves, 'ວັນພັກປ່ຽນ', now);
+}
+
+// A ວັນພັກຮ້ານ was set or taken away on `dateKey` for these employees (their
+// holiday-tagged 'rest' Shift rows were written or deleted) — a leave filed
+// before that still counted the day as one taken off work, or the other way
+// round. Their leaves over that day are worked out again (asked for
+// 2026-12-13: a closure inside a leave counts as a rest day, not a leave day),
+// and so are their later ones that year, whose ວັນພັກປະຈຳປີ left may move.
+async function recomputeLeavesAfterHolidayChange(employeeIds, dateKey, now = new Date()) {
+  const ids = (Array.isArray(employeeIds) ? employeeIds : [employeeIds]).filter(Boolean);
+  if (!ids.length) return 0;
+  const { start } = dayRange(dateKey);
+  const leaves = await Leave.find({
+    employee: { $in: ids },
+    status: OPEN_LEAVE,
+    startDate: { $lte: new Date(`${dateKey.slice(0, 4)}-12-31T23:59:59.999`) },
+    endDate: { $gte: start },
+  });
+  return recomputeLeaveDocs(leaves, 'ວັນພັກຮ້ານປ່ຽນ', now);
+}
+
+// Leave days count against the year's ວັນພັກປະຈຳປີ in date order, so a leave
+// added, moved, approved, refused or removed — or the employee's ວັນພັກປະຈຳປີ
+// changed — can move which of their leaves from `fromDate` on run past it.
+// Those are worked out again (recomputeLeaveDocs); `excludeIds` are the ones
+// just worked out by the caller.
+async function recomputeLeavesAfterQuotaChange(employeeId, fromDate, reason, { excludeIds = [], now = new Date() } = {}) {
+  const query = { employee: employeeId, status: OPEN_LEAVE, startDate: { $gte: dayRange(toDateKey(fromDate)).start } };
+  if (excludeIds.length) query._id = { $nin: excludeIds };
+  const leaves = await Leave.find(query);
+  return recomputeLeaveDocs(leaves, reason, now);
+}
+
+module.exports = {
+  DEFAULT_ANNUAL_LEAVE_DAYS,
+  getAnniversary,
+  hasCompletedOneYear,
+  computeDeductionFields,
+  recomputeLeavesAfterRestChange,
+  recomputeLeavesAfterHolidayChange,
+  recomputeLeavesAfterQuotaChange,
+};
