@@ -243,6 +243,9 @@ type PrintDayState =
   | 'x3Leave'
   | 'x2Absent'
   | 'x3Absent'
+  | 'x1Late'
+  | 'x2Late'
+  | 'x3Late'
   | 'future'
   | 'out'
   | 'notStarted'
@@ -287,6 +290,11 @@ const PRINT_DAY_STYLE: Record<PrintDayState, { bg: string; text: string; label: 
   // leave record: this is an unexcused absence, not leave.
   x2Absent: { bg: SUMMARY_TONE.x2.bg, text: SUMMARY_TONE.x2.text, label: 'ຂ2' },
   x3Absent: { bg: SUMMARY_TONE.x3.bg, text: SUMMARY_TONE.x3.text, label: 'ຂ3' },
+  // A day worked, but late past a ມາຊ້າເກີນ … ນາທີ → X1/X2/X3 step
+  // (ໝວດໝູ່ກະ, asked for 2026-12-17) — the same tier colours again, ຊ for ຊ້າ.
+  x1Late: { bg: SUMMARY_TONE.x1.bg, text: SUMMARY_TONE.x1.text, label: 'ຊ1' },
+  x2Late: { bg: SUMMARY_TONE.x2.bg, text: SUMMARY_TONE.x2.text, label: 'ຊ2' },
+  x3Late: { bg: SUMMARY_TONE.x3.bg, text: SUMMARY_TONE.x3.text, label: 'ຊ3' },
   out: { bg: '#fff1f0', text: '#cf1322', label: '-' },
   absent: { bg: SUMMARY_TONE.absent.bg, text: SUMMARY_TONE.absent.text, label: 'ຂ' },
   future: { bg: '#fafafa', text: '#bfbfbf', label: '-' },
@@ -302,6 +310,9 @@ const PRINT_DAY_LEGEND_TEXT: Record<PrintDayState, string> = {
   x3Leave: 'ລx3',
   x2Absent: 'ຂX2',
   x3Absent: 'ຂX3',
+  x1Late: 'ຊ້າ X1',
+  x2Late: 'ຊ້າ X2',
+  x3Late: 'ຊ້າ X3',
   out: 'ລາອອກແລ້ວ',
   absent: 'ຂາດວຽກ',
   future: 'ຍັງບໍ່ເຖິງວັນ',
@@ -777,6 +788,11 @@ const PayrollSummaryGrid: React.FC = () => {
     return emp.ordinaryAbsenceSeverity ?? position?.ordinaryAbsenceSeverity ?? null;
   };
 
+  // What a worked day's lateness was charged — locked on the day's record when
+  // it was judged (AttendanceDaily.lateDeduction, from ໝວດໝູ່ກະ's ມາຊ້າເກີນ …
+  // ນາທີ → X1/X2/X3). Only asked about a day classifyDay calls 'work'.
+  const lateChargeOf = (emp: Employee, dateKey: string) => dailyByKey.get(`${emp._id}_${dateKey}`)?.lateDeduction ?? null;
+
   // Same precedence as classifyDay, but for a 'leave' day it also looks up
   // which Leave record covers this date to report its deductAmount tier —
   // that's not needed for the work/rest/leave totals above, only for the
@@ -785,6 +801,13 @@ const PayrollSummaryGrid: React.FC = () => {
     if (afterResignation(emp, dateKey)) return 'out';
     if (beforeHire(emp, dateKey)) return 'notStarted';
     const status = classifyDay(emp, dateKey, dow);
+    if (status === 'work') {
+      const late = lateChargeOf(emp, dateKey);
+      if (late === 'X1') return 'x1Late';
+      if (late === 'X2') return 'x2Late';
+      if (late === 'X3') return 'x3Late';
+      return 'work';
+    }
     if (status === 'absent') {
       const severity = noAbsenceSeverityFor(emp, dateKey, dow);
       if (severity === 'X2') return 'x2Absent';
@@ -851,6 +874,10 @@ const PayrollSummaryGrid: React.FC = () => {
         reasons.push(`ວັນພັກປະຈຳອາທິດທີ່ໃຊ້ໃນມື້ນັ້ນ: ${rest.length ? rest.map((d) => LAO_WEEKDAYS[d]).join(', ') : '-'}`);
       }
     }
+    if (state === 'x1Late' || state === 'x2Late' || state === 'x3Late') {
+      const daily = dailyByKey.get(key);
+      reasons.push(`ມາຊ້າ ${daily?.lateMinutes ?? 0} ນາທີ (ເກີນ ${daily?.lateDeductionOverMinutes ?? '-'} ນາທີ) — ຕັດ ${daily?.lateDeduction}`);
+    }
     if (state === 'absent' || state === 'x2Absent' || state === 'x3Absent') {
       const severity = noAbsenceSeverityFor(emp, dateKey, dow);
       reasons.push(severity ? `ຂາດວຽກ — ຕັດ ${severity}` : 'ຂາດວຽກ');
@@ -893,8 +920,14 @@ const PayrollSummaryGrid: React.FC = () => {
         const dateKey = day.format('YYYY-MM-DD');
         const dow = day.day();
         const status = classifyDay(emp, dateKey, dow);
-        if (status === 'work') workDays += 1;
-        else if (status === 'rest') restDays += 1;
+        if (status === 'work') {
+          workDays += 1;
+          // Still a day worked — the lateness is charged on top (lateChargeOf).
+          const late = lateChargeOf(emp, dateKey);
+          if (late === 'X1') x1 += 1;
+          else if (late === 'X2') x2 += 1;
+          else if (late === 'X3') x3 += 1;
+        } else if (status === 'rest') restDays += 1;
         else if (status === 'absent') {
           absentDays += 1;
           const severity = noAbsenceSeverityFor(emp, dateKey, dow);
@@ -946,7 +979,7 @@ const PayrollSummaryGrid: React.FC = () => {
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allEmployees, days, scheduledSet, restSet, swappedSet, absentSet, recentDailySet, yesterdayKey, scannedBeforeHireSet, substituteDaySet, restRowsByEmployee, todayKey, leaves, leaveKindsById, overtimeByEmployee, rangeStartKey, rangeEndKey]);
+  }, [allEmployees, days, scheduledSet, restSet, swappedSet, absentSet, dailyByKey, recentDailySet, yesterdayKey, scannedBeforeHireSet, substituteDaySet, restRowsByEmployee, todayKey, leaves, leaveKindsById, overtimeByEmployee, rangeStartKey, rangeEndKey]);
   const rows = useMemo(() => {
     const shown = new Set(employees.map((e) => e._id));
     return allRows.filter((r) => shown.has(r.employee._id));

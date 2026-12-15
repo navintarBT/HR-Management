@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { List, useTable, useModalForm, DeleteButton } from '@refinedev/antd';
 import { useGetIdentity, useInvalidate, useNotification, useList } from '@refinedev/core';
-import { Table, Button, Modal, Form, Input, InputNumber, TimePicker, Space, ColorPicker, Typography } from 'antd';
-import { PlusOutlined, EditOutlined, ClockCircleOutlined } from '@ant-design/icons';
+import { Table, Button, Modal, Form, Input, InputNumber, TimePicker, Space, ColorPicker, Typography, Select, Tag } from 'antd';
+import { PlusOutlined, EditOutlined, ClockCircleOutlined, MinusCircleOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import type { ShiftCategory, Identity } from '../../types';
+import type { ShiftCategory, Identity, LateDeductionStep } from '../../types';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { axiosInstance, API_URL } from '../../providers/axios';
 import { palette } from '../../theme/palette';
@@ -26,11 +26,15 @@ const CategoryFormItems: React.FC = () => (
       <ColorPicker format="hex" />
     </Form.Item>
     <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-      ນະໂຍບາຍມາຊ້າ (ຊ້າທຳມະດາ / ຮ້າຍແຮງ / ຂາດວຽກ) ຖືກລັອກໄວ້ໃຫ້ຄ່າດຽວກັນທຸກໝວດໝູ່ — ແກ້ໄດ້ສະເພາະປຸ່ມ
+      ນະໂຍບາຍມາຊ້າ (ຊ້າທຳມະດາ / ຮ້າຍແຮງ / ຂາດວຽກ / ຕັດເງິນມາຊ້າ) ຖືກລັອກໄວ້ໃຫ້ຄ່າດຽວກັນທຸກໝວດໝູ່ — ແກ້ໄດ້ສະເພາະປຸ່ມ
       "ຕັ້ງນະໂຍບາຍມາຊ້າໃຫ້ທຸກໝວດໝູ່" ຢູ່ດ້ານເທິງ ບໍ່ສາມາດແກ້ໄຂແຍກຕໍ່ໝວດໝູ່ຢູ່ບ່ອນນີ້ອີກຕໍ່ໄປ
     </Typography.Paragraph>
   </>
 );
+
+const TIER_OPTIONS = (['X1', 'X2', 'X3'] as const).map((t) => ({ label: `ຕັດ ${t}`, value: t }));
+const TIER_COLOR: Record<LateDeductionStep['tier'], string> = { X1: 'orange', X2: 'volcano', X3: 'red' };
+const sortedSteps = (steps?: LateDeductionStep[]) => [...(steps ?? [])].sort((a, b) => a.overMinutes - b.overMinutes);
 
 const buildCategoryPayload = (values: any) => {
   const [startTime, endTime] = values.time.map((t: any) => t.format('HH:mm'));
@@ -81,6 +85,7 @@ export const ShiftCategoryListPage: React.FC = () => {
             graceMinutes: values.graceMinutes,
             autoAbsentMinutes: values.autoAbsentMinutes ?? null,
             severeLateMinutes: values.severeLateMinutes,
+            lateDeductionSteps: (values.lateDeductionSteps ?? []).filter((st: Partial<LateDeductionStep>) => st?.overMinutes != null && st?.tier),
           })
         )
       );
@@ -164,6 +169,7 @@ export const ShiftCategoryListPage: React.FC = () => {
                   graceMinutes: current?.graceMinutes ?? 15,
                   autoAbsentMinutes: current?.autoAbsentMinutes ?? undefined,
                   severeLateMinutes: current?.severeLateMinutes ?? 60,
+                  lateDeductionSteps: sortedSteps(current?.lateDeductionSteps),
                 });
                 setBulkPolicyOpen(true);
               }}
@@ -201,6 +207,19 @@ export const ShiftCategoryListPage: React.FC = () => {
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {record.autoAbsentMinutes != null ? `ສາຍເກີນ ${record.autoAbsentMinutes} ນທ ນັບເປັນຂາດວຽກ` : 'ບໍ່ນັບເປັນຂາດວຽກອັດຕະໂນມັດ'}
               </Typography.Text>
+              {(record.lateDeductionSteps ?? []).length ? (
+                <Space size={4} wrap style={{ marginTop: 2 }}>
+                  {sortedSteps(record.lateDeductionSteps).map((st) => (
+                    <Tag key={st.overMinutes} color={TIER_COLOR[st.tier]} style={{ marginInlineEnd: 0 }}>
+                      ຊ້າເກີນ {st.overMinutes} ນທ → {st.tier}
+                    </Tag>
+                  ))}
+                </Space>
+              ) : (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  ມາຊ້າບໍ່ຕັດເງິນ
+                </Typography.Text>
+              )}
             </Space>
           )}
         />
@@ -252,6 +271,39 @@ export const ShiftCategoryListPage: React.FC = () => {
           >
             <InputNumber min={0} max={1440} style={{ width: '100%' }} addonAfter="ນາທີ" />
           </Form.Item>
+          {/* ມາຊ້າເກີນ … ນາທີ → ຕັດ X1/X2/X3 (asked for 2026-12-17): the highest
+              step a late day passes is charged, the same 1/2/3 days' pay as a
+              leave's or an absence's. A day keeps what it was charged when it
+              was judged; a change here applies to days judged after it. */}
+          <Typography.Text strong>ຕັດເງິນມາຊ້າ (ບໍ່ບັງຄັບ)</Typography.Text>
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '2px 0 8px' }}>
+            ມື້ທີ່ມາຊ້າເກີນຂັ້ນໃດ ຕັດຕາມຂັ້ນສູງສຸດທີ່ເກີນ (X1 = ຄ່າແຮງ 1 ມື້, X2 = 2 ມື້, X3 = 3 ມື້) — ໃຊ້ກັບມື້ທີ່ຕັດສິນຫຼັງຈາກບັນທຶກ,
+            ມື້ທີ່ຜ່ານມາແລ້ວບໍ່ປ່ຽນ
+          </Typography.Paragraph>
+          <Form.List name="lateDeductionSteps">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.map(({ key, name }) => (
+                  <Space key={key} align="baseline" style={{ display: 'flex' }}>
+                    <Form.Item
+                      name={[name, 'overMinutes']}
+                      rules={[{ required: true, message: 'ປ້ອນນາທີ' }]}
+                      style={{ marginBottom: 8 }}
+                    >
+                      <InputNumber min={0} max={1440} addonBefore="ຊ້າເກີນ" addonAfter="ນາທີ" style={{ width: 210 }} />
+                    </Form.Item>
+                    <Form.Item name={[name, 'tier']} rules={[{ required: true, message: 'ເລືອກ' }]} style={{ marginBottom: 8 }}>
+                      <Select options={TIER_OPTIONS} placeholder="ຕັດ" style={{ width: 110 }} />
+                    </Form.Item>
+                    <MinusCircleOutlined onClick={() => remove(name)} />
+                  </Space>
+                ))}
+                <Button type="dashed" block icon={<PlusOutlined />} onClick={() => add()} disabled={fields.length >= 5}>
+                  ເພີ່ມຂັ້ນ
+                </Button>
+              </>
+            )}
+          </Form.List>
         </Form>
       </Modal>
 

@@ -14,6 +14,13 @@ export function formatMinutes(minutes: number): string {
   return rest ? `${hours} ຊົ່ວໂມງ ${rest} ນາທີ` : `${hours} ຊົ່ວໂມງ`;
 }
 
+// What a late day was charged (AttendanceDaily.lateDeduction, locked by the
+// server from the category's ມາຊ້າເກີນ … ນາທີ → X1/X2/X3 steps) — '' when nothing.
+export function lateDeductionText(row: { lateDeduction?: string | null; lateDeductionOverMinutes?: number | null }): string {
+  if (!row.lateDeduction) return '';
+  return `ຕັດ ${row.lateDeduction}`;
+}
+
 export type LateTier = 'mild' | 'moderate' | 'severe';
 
 export function lateTier(lateMinutes: number, graceMinutes?: number | null, severeLateMinutes?: number | null): LateTier {

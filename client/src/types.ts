@@ -170,6 +170,9 @@ export interface AttendanceDaily {
   lateMinutes: number;
   graceMinutes?: number | null; // the shift category's late policy in effect when this was computed — sizes the "ຊ້າ"/"ຊ້າເກີນ" label tiers, not a threshold that suppresses "late" itself
   severeLateMinutes?: number | null; // top-tier boundary in effect when this was computed
+  // What being late cost this day (ShiftCategory.lateDeductionSteps), locked when judged; null = nothing.
+  lateDeduction?: 'X1' | 'X2' | 'X3' | null;
+  lateDeductionOverMinutes?: number | null;
   // The shift (HH:mm) the day was judged against, kept as it was then; null =
   // judged with no shift; absent on days judged before 13/11/2026.
   shiftStart?: string | null;
@@ -495,6 +498,13 @@ export interface ShiftCategory {
   graceMinutes: number; // late by up to this many minutes shows the plain "ຊ້າ" label (no longer "present")
   autoAbsentMinutes?: number | null; // late beyond this many minutes is recorded as "absent" instead of "late"
   severeLateMinutes?: number; // late beyond this many minutes shows the most severe "ຊ້າເກີນ..." label
+  // ມາຊ້າເກີນ … ນາທີ → ຕັດ X1/X2/X3 — the highest step passed is charged (empty = late costs nothing)
+  lateDeductionSteps?: LateDeductionStep[];
+}
+
+export interface LateDeductionStep {
+  overMinutes: number;
+  tier: 'X1' | 'X2' | 'X3';
 }
 
 export type ShiftStatus = 'scheduled' | 'cancelled' | 'rest' | 'swapped';

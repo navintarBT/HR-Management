@@ -19,7 +19,7 @@ import type {
 } from '../../types';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { API_URL, axiosInstance } from '../../providers/axios';
-import { lateLabel } from '../../utils/lateSeverity';
+import { lateDeductionText, lateLabel } from '../../utils/lateSeverity';
 import { groupLogsByEmployee, shiftOnDate } from '../../utils/shiftHistory';
 import { groupRestRowsByEmployee, restDaysOn } from '../../utils/restDays';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
@@ -600,10 +600,13 @@ const AttendanceSummaryGrid: React.FC = () => {
       // Still ລາ — the leave decides — but scanned anyway, so HR
       // checks it and corrects the leave if they really came in.
       const scannedOnLeave = row!.status === 'leave' && !!(row!.firstIn || row!.lastOut);
+      const lateCost = lateDeductionText(row!);
       const label =
         row!.status === 'late'
-          ? lateLabel(row!.lateMinutes, row!.graceMinutes, row!.severeLateMinutes)
-          : row!.status === 'absent'
+          ? `${lateLabel(row!.lateMinutes, row!.graceMinutes, row!.severeLateMinutes)}${lateCost ? ` (${lateCost})` : ''}`
+          : row!.status === 'incomplete' && lateCost
+            ? `${style.label} · ຊ້າ (${lateCost})`
+            : row!.status === 'absent'
             ? `${style.label}${severity ? ` (${severity})` : ''}${row!.disciplinaryNote ? ' ⚠' : ''}`
             : `${style.label}${scannedOnLeave ? ' ⚠' : ''}${row!.autoFilledReason ? ' ↺' : ''}`;
       const note = row!.disciplinaryNote

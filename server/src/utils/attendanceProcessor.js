@@ -110,6 +110,21 @@ function isOvernightShift(expected) {
   );
 }
 
+// A category's ມາຊ້າເກີນ … ນາທີ → X1/X2/X3 steps, as plain objects.
+function lateStepsOf(category) {
+  return (category?.lateDeductionSteps ?? []).map((s) => ({ overMinutes: s.overMinutes, tier: s.tier }));
+}
+
+// The step a day's lateness passed — the one with the most minutes it's past —
+// or null. Only a day judged ຊ້າ (or ສະແກນຄັ້ງດຽວ with a late check-in) costs
+// anything: ລາ / ຂາດ / ມາແທນ never do.
+function lateDeductionOf(status, lateMinutes, steps) {
+  if (!['late', 'incomplete'].includes(status) || !(lateMinutes > 0)) return NO_LATE_DEDUCTION;
+  const step = (steps ?? []).filter((s) => lateMinutes > s.overMinutes).sort((a, b) => b.overMinutes - a.overMinutes)[0];
+  return step ? { lateDeduction: step.tier, lateDeductionOverMinutes: step.overMinutes } : NO_LATE_DEDUCTION;
+}
+const NO_LATE_DEDUCTION = { lateDeduction: null, lateDeductionOverMinutes: null };
+
 // The category of the regular shift this employee had on this day, or null
 // when that shift has none — same "in force on that day" order as the
 // fallbacks in resolveExpectedShift below.
@@ -149,6 +164,7 @@ async function resolveExpectedShift(employeeId, dateKey) {
       graceMinutes: category?.graceMinutes ?? GRACE_MINUTES,
       autoAbsentMinutes: category?.autoAbsentMinutes ?? null,
       severeLateMinutes: category?.severeLateMinutes ?? SEVERE_LATE_MINUTES,
+      lateDeductionSteps: lateStepsOf(category),
       // Marks that this came from a day-specific override rather than the
       // employee's regular shift — resolveShiftWindow uses this to keep a
       // back-to-back day's own check-in inside its window (see there).
@@ -175,6 +191,7 @@ async function resolveExpectedShift(employeeId, dateKey) {
       graceMinutes: category?.graceMinutes ?? GRACE_MINUTES,
       autoAbsentMinutes: category?.autoAbsentMinutes ?? null,
       severeLateMinutes: category?.severeLateMinutes ?? SEVERE_LATE_MINUTES,
+      lateDeductionSteps: lateStepsOf(category),
     };
   }
 
@@ -191,12 +208,13 @@ async function resolveExpectedShift(employeeId, dateKey) {
       graceMinutes: category.graceMinutes ?? GRACE_MINUTES,
       autoAbsentMinutes: category.autoAbsentMinutes ?? null,
       severeLateMinutes: category.severeLateMinutes ?? SEVERE_LATE_MINUTES,
+      lateDeductionSteps: lateStepsOf(category),
     };
   }
   if (employee?.defaultShiftStart && employee?.defaultShiftEnd) {
     const [startHour, startMinute] = employee.defaultShiftStart.split(':').map(Number);
     const [endHour, endMinute] = employee.defaultShiftEnd.split(':').map(Number);
-    return { startHour, startMinute, endHour, endMinute, graceMinutes: GRACE_MINUTES, autoAbsentMinutes: null, severeLateMinutes: SEVERE_LATE_MINUTES };
+    return { startHour, startMinute, endHour, endMinute, graceMinutes: GRACE_MINUTES, autoAbsentMinutes: null, severeLateMinutes: SEVERE_LATE_MINUTES, lateDeductionSteps: [] };
   }
 
   return null;
@@ -447,6 +465,7 @@ async function recomputeDay(employeeId, dateKey, { force = false } = {}) {
       graceMinutes: expected?.graceMinutes ?? null,
       ...judgedShiftOf(expected),
       severeLateMinutes: expected?.severeLateMinutes ?? null,
+      ...lateDeductionOf(status, lateMinutes, expected?.lateDeductionSteps),
       earlyLeaveMinutes,
       otHours,
       status,
@@ -507,6 +526,7 @@ async function markAbsent(employeeId, dateKey) {
       otHours: 0,
       status: 'absent',
       ...severity,
+      ...NO_LATE_DEDUCTION,
     },
     { upsert: true, new: true }
   );
@@ -539,6 +559,7 @@ async function markPresentFromShift(employeeId, dateKey, expected, note) {
       status: 'present',
       autoFilledReason: note,
       ...CLEARED_SEVERITY,
+      ...NO_LATE_DEDUCTION,
     },
     { upsert: true, new: true }
   );
@@ -780,6 +801,7 @@ async function markLeave(employeeId, dateKey) {
       otHours: 0,
       status: 'leave',
       ...CLEARED_SEVERITY,
+      ...NO_LATE_DEDUCTION,
       disciplinaryNote: null,
       autoFilledReason: null,
     },
@@ -844,6 +866,7 @@ async function markSubstituted(employeeId, dateKey) {
       otHours: 0,
       status: 'substituted',
       ...CLEARED_SEVERITY,
+      ...NO_LATE_DEDUCTION,
     },
     { upsert: true, new: true }
   );

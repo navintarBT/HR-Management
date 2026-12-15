@@ -25,6 +25,13 @@ const attendanceDailySchema = new mongoose.Schema(
     // (the category's severeLateMinutes) — "ຊ້າເກີນ X" on the UI switches to
     // this once lateMinutes passes it, instead of a hardcoded 1-hour mark.
     severeLateMinutes: { type: Number, default: null },
+    // What being late cost this day — the shift category's ມາຊ້າເກີນ … ນາທີ →
+    // X1/X2/X3 step it passed (ShiftCategory.lateDeductionSteps), locked when
+    // the day is judged, like graceMinutes: a later policy change doesn't
+    // reprice a day already judged. null = no charge. lateDeductionOverMinutes
+    // is the step's minutes, for the label ("ຊ້າເກີນ 30 ນາທີ · ຕັດ X1").
+    lateDeduction: { type: String, enum: ['X1', 'X2', 'X3', null], default: null },
+    lateDeductionOverMinutes: { type: Number, default: null },
     // The shift (HH:mm) this day was judged against, kept as it was then —
     // ປະຫວັດການສະແກນ shows it when it isn't the person's shift now, so a ຊ້າ
     // judged by an earlier shift reads right. null = judged with no shift at
