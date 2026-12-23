@@ -7,12 +7,12 @@ const mongoose = require('mongoose');
 // this, the field was simply overwritten and every earlier day — months
 // already paid included — was re-read as the new rest day.
 //
-// A change made by hand starts on a Monday after today — by default the
-// next one — so every Monday-to-Sunday week rests on one pattern, and days up
-// to today are history, only to look at (restDaySchedule.js startOfChange).
-// Several can
-// be waiting at once, one per date, and any not yet in effect can be
-// cancelled. Employee.defaultRestDay holds whichever applies today.
+// A change made by hand starts today or on any later day — by default next
+// Monday — and days before today are history, only to look at
+// (restDaySchedule.js startOfChange; Mondays only from 15/11 to 18/12/2026).
+// Several can be waiting at once, one per date; any not yet in effect can be
+// cancelled, and one made today that started today can be taken back the
+// same day. Employee.defaultRestDay holds whichever applies today.
 const restDayHistorySchema = new mongoose.Schema(
   {
     employee: { type: mongoose.Schema.Types.ObjectId, ref: 'Employee', required: true },

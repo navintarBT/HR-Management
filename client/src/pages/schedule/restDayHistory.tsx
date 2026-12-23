@@ -7,7 +7,7 @@ import dayjs from 'dayjs';
 import type { Department, Position, RestDayHistory } from '../../types';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { WEEKDAY_OPTIONS } from '../../utils/weekdays';
-import { REST_DAY_FROM_THE_START } from '../../utils/restDays';
+import { REST_DAY_FROM_THE_START, takenBackToday } from '../../utils/restDays';
 import { API_URL, axiosInstance } from '../../providers/axios';
 
 function idOf(value: unknown) {
@@ -22,8 +22,9 @@ function weekdayLabels(days: number[] | null | undefined) {
 // The audit trail of recurring rest-day changes — rows are written
 // server-side only (routes/restDayHistory.js, employees.js, a position swap).
 // Each takes effect on its effectiveDate, never earlier; one still waiting
-// for it can be cancelled here. There's no history before this feature
-// existed, since nothing was tracking it yet.
+// for it can be cancelled here, and one made today that started today taken
+// back today. There's no history before this feature existed, since nothing
+// was tracking it yet.
 // A row from before effective dates existed took effect the day it was made —
 // or, when it first set the rest day up, from the start.
 const effectiveDateOf = (r: RestDayHistory) => r.effectiveDate ?? dayjs(r.createdAt).format('YYYY-MM-DD');
@@ -82,10 +83,10 @@ export const RestDayHistoryPage: React.FC = () => {
 
   const { ref: toolbarRef, stackTop, offsetHeader } = useTableStickyOffset();
 
-  const cancelChange = async (id: string) => {
+  const cancelChange = async (id: string, startedToday = false) => {
     try {
       await axiosInstance.delete(`${API_URL}/rest-day-history/${id}`);
-      notify?.({ type: 'success', message: 'ຍົກເລີກການປ່ຽນວັນພັກທີ່ລໍຖ້າແລ້ວ' });
+      notify?.({ type: 'success', message: startedToday ? 'ຍົກເລີກການປ່ຽນມື້ນີ້ແລ້ວ — ວັນພັກກັບຄືເກົ່າ' : 'ຍົກເລີກການປ່ຽນວັນພັກທີ່ລໍຖ້າແລ້ວ' });
       refetch();
     } catch (err: any) {
       notify?.({ type: 'error', message: err?.response?.data?.message || 'ຍົກເລີກບໍ່ສຳເລັດ' });
@@ -204,6 +205,18 @@ export const RestDayHistoryPage: React.FC = () => {
           render={(_, r: RestDayHistory) =>
             effectiveDateOf(r) > todayKey ? (
               <Popconfirm title="ຍົກເລີກການປ່ຽນນີ້?" okText="ຍົກເລີກການປ່ຽນ" cancelText="ບໍ່" onConfirm={() => cancelChange(r._id)}>
+                <Button size="small" danger>
+                  ຍົກເລີກ
+                </Button>
+              </Popconfirm>
+            ) : takenBackToday(r, todayKey) ? (
+              <Popconfirm
+                title="ຍົກເລີກການປ່ຽນມື້ນີ້?"
+                description={`ວັນພັກຈະກັບເປັນ ${weekdayLabels(r.previousRestDay)} ຕັ້ງແຕ່ມື້ນີ້`}
+                okText="ຍົກເລີກການປ່ຽນ"
+                cancelText="ບໍ່"
+                onConfirm={() => cancelChange(r._id, true)}
+              >
                 <Button size="small" danger>
                   ຍົກເລີກ
                 </Button>

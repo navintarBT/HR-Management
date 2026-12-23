@@ -24,6 +24,7 @@ import { groupRestRowsByEmployee, restDaysOn } from '../../utils/restDays';
 import { regularShiftHours } from '../../utils/shiftHistory';
 import { followsIrregularRule } from '../../utils/substituteRule';
 import { annualLeaveQuota } from '../../utils/leaveQuota';
+import { leaveDayKinds } from '../../utils/leaveDays';
 import { DayDetailModal, type DayFacts } from './DayDetailModal';
 import { downloadCsv, downloadXlsx, type SheetSpec } from '../../utils/exportSheet';
 import {
@@ -175,36 +176,6 @@ function otMinutesOf(ot: Overtime): number {
   let minutes = eh * 60 + em - (sh * 60 + sm);
   if (minutes <= 0) minutes += 24 * 60;
   return minutes;
-}
-
-// Which of a leave's own days are its free days (ປ) and which are charged
-// (its x1 count, at its deductAmount tier): the days that aren't one of its
-// restDayOverlaps, in date order — the first deductDaysX2 free, the next
-// deductDaysX1 charged, the same "first 3 days free" order leaveDeduction.js
-// counts them in. Lets a leave that crosses into another month count in each
-// month only by the days that fall in it — its full totals used to land in
-// every month it touched (a 4-day leave over a month end was charged 8).
-// Its days past the year's ວັນພັກປະຈຳປີ (overQuotaDays, always its last ones)
-// are absences instead — neither kind (overQuotaSeverity below).
-type LeaveDayKind = 'grace' | 'charged';
-function leaveDayKinds(leave: Leave): Map<string, LeaveDayKind> {
-  const restOverlaps = new Set([...(leave.restDayOverlaps ?? []), ...(leave.overQuotaDays ?? [])].map((o) => o.date));
-  const kinds = new Map<string, LeaveDayKind>();
-  let grace = leave.deductDaysX2 ?? 0;
-  let charged = leave.deductDaysX1 ?? 0;
-  const end = dayjs(toDateKey(leave.endDate));
-  for (let d = dayjs(toDateKey(leave.startDate)); !d.isAfter(end, 'day'); d = d.add(1, 'day')) {
-    const key = d.format('YYYY-MM-DD');
-    if (restOverlaps.has(key)) continue;
-    if (grace > 0) {
-      kinds.set(key, 'grace');
-      grace -= 1;
-    } else if (charged > 0) {
-      kinds.set(key, 'charged');
-      charged -= 1;
-    }
-  }
-  return kinds;
 }
 
 interface SummaryRow {

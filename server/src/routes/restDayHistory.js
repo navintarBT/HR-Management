@@ -5,6 +5,7 @@ const Employee = require('../models/Employee');
 const Position = require('../models/Position');
 const Shift = require('../models/Shift');
 const Leave = require('../models/Leave');
+const AttendanceDaily = require('../models/AttendanceDaily');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { resolveRestDayForEmployee, resolveRestDayForPosition, mergeRestDayRule } = require('../utils/restDayRules');
 const {
@@ -13,6 +14,9 @@ const {
   nextMondayAfter,
   recordRestDayChange,
   cancelRestDayChange,
+  removeRestDayChange,
+  restDaysThisMorning,
+  settleToday,
   restDaysOn,
   sameRestDays,
   addDays,
@@ -95,26 +99,32 @@ const conflictsOn = (shifts, restDays) =>
     .sort((a, b) => a.date.localeCompare(b.date));
 const changeSummary = (row) => ({ _id: row._id, effectiveDate: row.effectiveDate, newRestDay: row.newRestDay });
 
-// What saving `restDays` for `employee` from `requestedDate` (a Monday;
-// left out: startOfChange's default) would do — the rest days after the
+// What saving `restDays` for `employee` from `requestedDate` (today or any
+// later day; left out: startOfChange's default) would do — the rest days after the
 // position's ຂໍ້ຈຳກັດວັນພັກ (redirected to its fallback, or refused), the
 // day it takes effect, what they rest on just before it, the waiting change
 // on that same day it replaces and the other waiting ones it leaves in
 // place, queued shifts that would still bring them in on a new rest day, and
-// how many leaves would be worked out again.
+// how many leaves would be worked out again. Starting today, `startsToday`
+// says what today is so far (settleToday): the rest days it started on and
+// those in force now, and whether it has a record yet (a scan, mostly).
 async function planChange(employee, requestedRestDays, requestedDate, now = new Date()) {
   const today = toDateKey(now);
   const restDays = await resolveRestDayForEmployee(employee, employee.position, requestedRestDays ?? []);
   const { effectiveDate, reason } = startOfChange(requestedDate, now);
   const dayBefore = addDays(effectiveDate, -1);
-  const [schedules, sameDate, pending, queuedShifts, leavesAffected] = await Promise.all([
+  const fromToday = effectiveDate === today;
+  const [schedules, sameDate, pending, queuedShifts, leavesAffected, recordedToday] = await Promise.all([
     loadRestDaySchedules([employee._id], dayBefore, dayBefore),
     RestDayHistory.findOne({ employee: employee._id, effectiveDate }).sort({ createdAt: -1 }).lean(),
     RestDayHistory.find({ employee: employee._id, effectiveDate: { $gt: today, $ne: effectiveDate } }).sort({ effectiveDate: 1 }).lean(),
     Shift.find({ employee: employee._id, date: { $gte: effectiveDate, $lte: horizonOf(effectiveDate) }, status: 'scheduled' }, 'date startTime endTime').lean(),
     Leave.countDocuments({ employee: employee._id, status: { $in: ['pending', 'approved'] }, endDate: { $gte: new Date(`${effectiveDate}T00:00:00`) } }),
+    fromToday ? AttendanceDaily.exists({ employee: employee._id, date: today }) : null,
   ]);
   const before = restDaysOn(schedules.get(String(employee._id)), employee.defaultRestDay, dayBefore);
+  // The change dated today, if any, is what's in force today.
+  const restNow = sameDate ? sameDate.newRestDay : before;
   return {
     restDays,
     redirected: !sameRestDays(restDays, requestedRestDays ?? []),
@@ -128,6 +138,7 @@ async function planChange(employee, requestedRestDays, requestedDate, now = new 
     conflicts: conflictsOn(queuedShifts, restDays),
     leavesAffected,
     recalcFrom: effectiveDate,
+    startsToday: fromToday ? { restThisMorning: restDaysThisMorning(sameDate, restNow, today), restNow, recorded: !!recordedToday } : null,
   };
 }
 
@@ -141,9 +152,10 @@ router.post('/preview', authenticate, requireRole('admin', 'manager'), async (re
   }
 });
 
-// Changes someone's recurring rest day from the Monday asked for (or
-// startOfChange's default, next Monday) — never this week or earlier, so the past is
-// never rewritten (restDaySchedule.js). A waiting change on that same day is
+// Changes someone's recurring rest day from the day asked for — today or any
+// later day (or startOfChange's default, next Monday) — never an earlier one,
+// so the past is never rewritten (restDaySchedule.js). One starting today
+// settles today too (settleToday). A waiting change on that same day is
 // replaced; waiting ones on other days stay. Their leaves from that day on
 // are worked out again.
 router.post('/', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
@@ -158,23 +170,28 @@ router.post('/', authenticate, requireRole('admin', 'manager'), async (req, res,
       changedBy: req.user.employeeId ? req.user.employeeId._id : undefined,
       changedByEmail: req.user.email,
     });
+    // Before the leaves: a ພັກ kept for today is a day off they don't count.
+    const keptOffToday = plan.startsToday
+      ? await settleToday({ employeeId: employee._id, morningRest: plan.startsToday.restThisMorning })
+      : false;
     const leavesRecalculated = await recomputeLeavesAfterRestChange(employee._id, plan.recalcFrom);
-    res.status(201).json({ ...plan, change: row, leavesRecalculated });
+    res.status(201).json({ ...plan, change: row, leavesRecalculated, keptOffToday });
   } catch (err) {
     if (err.status) return res.status(err.status).json({ message: err.message });
     next(err);
   }
 });
 
-// ວາງແຜນວັນພັກ: many people's rest days from one Monday, worked out in a
+// ວາງແຜນວັນພັກ: many people's rest days from one day, worked out in a
 // handful of queries rather than a planChange per person. Each row says what
 // saving it would do — 'change'; 'replace' (the change already waiting on
-// that Monday); 'cancel' (back to what they rest on just before it, so the
-// waiting change goes); 'none' — or, in `error`, why it can't be saved.
+// that day); 'cancel' (back to what they rest on just before it, so the
+// waiting change goes); 'none' — or, in `error`, why it can't be saved. From
+// today, each row's `today` is what planChange's `startsToday` is for one.
 const MAX_PLAN_ROWS = 1000;
 async function planMany(effectiveDate, changes, now = new Date()) {
-  // A Monday after today, like any change by hand (startOfChange).
-  if (!effectiveDate) throw badRequest('ວັນພັກໃໝ່ຕ້ອງເລີ່ມວັນຈັນລ່ວງໜ້າ');
+  // Today or a later day, like any change by hand (startOfChange).
+  if (!effectiveDate) throw badRequest('ເລືອກວັນທີ່ມີຜົນ');
   startOfChange(effectiveDate, now);
   if (!Array.isArray(changes) || !changes.length) throw badRequest('ບໍ່ມີການປ່ຽນໃຫ້ບັນທຶກ');
   if (changes.length > MAX_PLAN_ROWS) throw badRequest(`ບັນທຶກໄດ້ສູງສຸດ ${MAX_PLAN_ROWS} ຄົນຕໍ່ຄັ້ງ`);
@@ -188,13 +205,17 @@ async function planMany(effectiveDate, changes, now = new Date()) {
   }
   const ids = [...requested.keys()];
   const dayBefore = addDays(effectiveDate, -1);
-  const [employees, schedules, waitingRows, queuedShifts, leaves] = await Promise.all([
+  const today = toDateKey(now);
+  const fromToday = effectiveDate === today;
+  const [employees, schedules, waitingRows, queuedShifts, leaves, recordedToday] = await Promise.all([
     Employee.find({ _id: { $in: ids } }, 'employeeCode firstName lastName position defaultRestDay restrictedRestDays restDayFallback').lean(),
     loadRestDaySchedules(ids, dayBefore, dayBefore),
     RestDayHistory.find({ employee: { $in: ids }, effectiveDate }).sort({ createdAt: 1 }).lean(),
     Shift.find({ employee: { $in: ids }, date: { $gte: effectiveDate, $lte: horizonOf(effectiveDate) }, status: 'scheduled' }, 'employee date startTime endTime').lean(),
     Leave.find({ employee: { $in: ids }, status: { $in: ['pending', 'approved'] }, endDate: { $gte: new Date(`${effectiveDate}T00:00:00`) } }, 'employee').lean(),
+    fromToday ? AttendanceDaily.find({ employee: { $in: ids }, date: today }, 'employee').lean() : [],
   ]);
+  const recorded = new Set(recordedToday.map((a) => String(a.employee)));
   const positionIds = employees.map((e) => e.position).filter(Boolean);
   const positions = new Map((await Position.find({ _id: { $in: positionIds } }, 'restrictedRestDays restDayFallback').lean()).map((p) => [String(p._id), p]));
   const byId = new Map(employees.map((e) => [String(e._id), e]));
@@ -227,6 +248,7 @@ async function planMany(effectiveDate, changes, now = new Date()) {
       action,
       conflicts: action === 'change' || action === 'replace' ? conflictsOn(shiftsOf.get(id) ?? [], restDays) : [],
       leavesAffected: action === 'none' ? 0 : leavesOf.get(id) ?? 0,
+      today: fromToday ? { restThisMorning: restDaysThisMorning(waiting.get(id), planned, today), restNow: planned, recorded: recorded.has(id) } : undefined,
     };
   });
   return { effectiveDate, rows, errors: rows.filter((r) => r.error) };
@@ -251,22 +273,28 @@ router.post('/bulk', authenticate, requireRole('admin', 'manager'), async (req, 
     const todo = plan.rows.filter((r) => r.action !== 'none');
     const who = { changedBy: req.user.employeeId ? req.user.employeeId._id : undefined, changedByEmail: req.user.email };
     let leavesRecalculated = 0;
+    let keptOffToday = 0;
     // A few people at a time — each is independent of the others.
     for (let i = 0; i < todo.length; i += 10) {
       // eslint-disable-next-line no-await-in-loop
-      const counts = await Promise.all(
+      const done = await Promise.all(
         todo.slice(i, i + 10).map(async (r) => {
           await recordRestDayChange({ employeeId: r.employee, newRestDay: r.restDays, effectiveDate: plan.effectiveDate, source: 'plan', ...who });
-          return r.leavesAffected ? recomputeLeavesAfterRestChange(r.employee, plan.effectiveDate) : 0;
+          // Before the leaves, as for one person (POST /).
+          const keptOff = r.today ? await settleToday({ employeeId: r.employee, morningRest: r.today.restThisMorning }) : false;
+          const leaves = r.leavesAffected || keptOff ? await recomputeLeavesAfterRestChange(r.employee, plan.effectiveDate) : 0;
+          return { keptOff, leaves };
         })
       );
-      leavesRecalculated += counts.reduce((sum, n) => sum + n, 0);
+      leavesRecalculated += done.reduce((sum, d) => sum + d.leaves, 0);
+      keptOffToday += done.filter((d) => d.keptOff).length;
     }
     res.json({
       effectiveDate: plan.effectiveDate,
       changed: todo.filter((r) => r.action !== 'cancel').length,
       cancelled: todo.filter((r) => r.action === 'cancel').length,
       leavesRecalculated,
+      keptOffToday,
     });
   } catch (err) {
     if (err.status) return res.status(err.status).json({ message: err.message });
@@ -274,12 +302,21 @@ router.post('/bulk', authenticate, requireRole('admin', 'manager'), async (req, 
   }
 });
 
-// Cancels a change that hasn't taken effect yet.
+// Cancels a change that hasn't taken effect yet — or one HR made today that
+// started today, taken back the same day (from 18/12/2026): the rest days
+// in force today go back to what they were, and today is settled again.
 router.delete('/:id', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
   try {
     const row = await RestDayHistory.findById(req.params.id);
     if (!row) return res.status(404).json({ message: 'Not found' });
-    await cancelRestDayChange(row);
+    const today = toDateKey(new Date());
+    if (row.effectiveDate === today && row.source !== 'position-swap' && toDateKey(row.createdAt) === today) {
+      await removeRestDayChange(row);
+      // Today started on what this change changed from (restDaysThisMorning).
+      await settleToday({ employeeId: row.employee, morningRest: row.previousRestDay });
+    } else {
+      await cancelRestDayChange(row);
+    }
     const leavesRecalculated = await recomputeLeavesAfterRestChange(row.employee, row.effectiveDate);
     res.json({ id: req.params.id, leavesRecalculated });
   } catch (err) {

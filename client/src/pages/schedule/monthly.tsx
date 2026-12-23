@@ -44,6 +44,7 @@ import {
   effectiveRestrictedRestDays,
 } from '../../utils/restDays';
 import { followsIrregularRule } from '../../utils/substituteRule';
+import { leaveDayIndex, leaveDayLabel, leaveDayTitle, type LeaveDayInfo } from '../../utils/leaveDays';
 
 // One action in the cell menu — a full-width button with a title and a one-line hint.
 const ChoiceButton: React.FC<{ title: string; description: string; onClick: () => void; disabled?: boolean }> = ({
@@ -65,7 +66,7 @@ type Cell =
   | { kind: 'rest'; isOverride: boolean; overrideId?: string; isHoliday?: boolean; holidayName?: string }
   | { kind: 'work'; start: string; end: string; isOverride: boolean; overrideId?: string; coveringFor?: Employee }
   | { kind: 'substituted' }
-  | { kind: 'leave' }
+  | { kind: 'leave'; info?: LeaveDayInfo }
   | { kind: 'swapped' };
 
 function idOf(value: { _id: string } | string | null | undefined) {
@@ -119,11 +120,11 @@ function computeCell(
   dateKey: string,
   override: Shift | undefined,
   isSubstituted: boolean,
-  isOnLeave: boolean,
+  leaveDay: LeaveDayInfo | undefined,
   regularTime: { start: string; end: string } | null
 ): Cell {
   if (isSubstituted) return { kind: 'substituted' };
-  if (isOnLeave) return { kind: 'leave' };
+  if (leaveDay) return { kind: 'leave', info: leaveDay };
   if (override) {
     if (override.status === 'rest') {
       const holiday = override.holiday;
@@ -141,6 +142,23 @@ function computeCell(
   if (restDays.includes(dow)) return { kind: 'rest', isOverride: false };
   if (regularTime) return { kind: 'work', start: regularTime.start, end: regularTime.end, isOverride: false };
   return { kind: 'unset' };
+}
+
+// One day inside an approved leave: ປ (a free day), ລາ, ພັກ / ຮ້ານປິດ (a rest
+// day or holiday inside it — not a leave day), or ໝົດສິດລາ — see leaveDayIndex.
+const LEAVE_DAY_COLOR: Record<LeaveDayInfo['look'], string> = {
+  free: '#1677ff',
+  leave: '#d48806',
+  rest: '#722ed1',
+  overQuota: '#cf1322',
+};
+function LeaveDayText({ info }: { info?: LeaveDayInfo }) {
+  if (!info) return <span style={{ color: LEAVE_DAY_COLOR.leave }}>ລາ</span>;
+  return (
+    <span style={{ color: LEAVE_DAY_COLOR[info.look], fontWeight: info.look === 'free' ? 600 : undefined }} title={leaveDayTitle(info)}>
+      {leaveDayLabel(info)}
+    </span>
+  );
 }
 
 const CELL_STYLE: Record<Cell['kind'], React.CSSProperties> = {
@@ -341,19 +359,11 @@ export const MonthlyScheduleGrid: React.FC = () => {
     ],
     pagination: { pageSize: ALL_EMPLOYEES_PAGE_SIZE * 31, mode: 'server' },
   });
-  const approvedLeaveRangesByEmployee = useMemo(() => {
-    const map: Record<string, { start: Dayjs; end: Dayjs }[]> = {};
-    for (const l of approvedLeavesData?.data ?? []) {
-      const empId = idOf(l.employee);
-      if (!empId) continue;
-      (map[empId] ??= []).push({ start: dayjs(l.startDate), end: dayjs(l.endDate) });
-    }
-    return map;
-  }, [approvedLeavesData?.data]);
-  const hasApprovedLeaveOn = (employeeId: string, dateKey: string) => {
-    const date = dayjs(dateKey);
-    return !!approvedLeaveRangesByEmployee[employeeId]?.some((r) => !date.isBefore(r.start, 'day') && !date.isAfter(r.end, 'day'));
-  };
+  // Each leave day as ປ / ລາ / ພັກ (leaveDayIndex) — a leave's free days
+  // read ປ here, as on ສະຫຼຸບມື້ເຮັດວຽກ.
+  const leaveDays = useMemo(() => leaveDayIndex(approvedLeavesData?.data ?? []), [approvedLeavesData?.data]);
+  const leaveDayOf = (employeeId: string, dateKey: string) => leaveDays.get(`${employeeId}_${dateKey}`);
+  const hasApprovedLeaveOn = (employeeId: string, dateKey: string) => leaveDays.has(`${employeeId}_${dateKey}`);
 
   // ຍ້າຍກະລ່ວງໜ້າ — a standing change to one employee's own default shift,
   // scheduled ahead (see ScheduledShiftChange/scheduledShiftChange.js). Fetched
@@ -400,14 +410,14 @@ export const MonthlyScheduleGrid: React.FC = () => {
   const [editing, setEditing] = useState<{ employee: Employee; dateKey: string } | null>(null);
   const editingOverride = editing ? overrideByEmpDate[`${editing.employee._id}_${editing.dateKey}`] : undefined;
   const editingIsSubstituted = editing ? !!substitutedByEmpDate[`${editing.employee._id}_${editing.dateKey}`] : false;
-  const editingIsOnLeave = editing ? hasApprovedLeaveOn(editing.employee._id, editing.dateKey) : false;
+  const editingLeaveDay = editing ? leaveDayOf(editing.employee._id, editing.dateKey) : undefined;
   const editingCell = editing
     ? computeCell(
         restDaysFor(editing.employee, editing.dateKey),
         editing.dateKey,
         editingOverride,
         editingIsSubstituted,
-        editingIsOnLeave,
+        editingLeaveDay,
         regularTimeOn(editing.employee, editing.dateKey)
       )
     : null;
@@ -706,8 +716,7 @@ export const MonthlyScheduleGrid: React.FC = () => {
   const dayCell = (emp: Employee, dateKey: string) => {
     const override = overrideByEmpDate[`${emp._id}_${dateKey}`];
     const isSubstituted = !!substitutedByEmpDate[`${emp._id}_${dateKey}`];
-    const isOnLeave = hasApprovedLeaveOn(emp._id, dateKey);
-    const cell = computeCell(restDaysFor(emp, dateKey), dateKey, override, isSubstituted, isOnLeave, regularTimeOn(emp, dateKey));
+    const cell = computeCell(restDaysFor(emp, dateKey), dateKey, override, isSubstituted, leaveDayOf(emp._id, dateKey), regularTimeOn(emp, dateKey));
     const isOverride = (cell.kind === 'rest' || cell.kind === 'work') && cell.isOverride;
     // Auto-created by a position swap (see positionSwap.js) — an
     // admin editing this by hand could put the employee back on a
@@ -749,6 +758,8 @@ export const MonthlyScheduleGrid: React.FC = () => {
         }
         style={{
           ...CELL_STYLE[cell.kind],
+          // A rest day / holiday inside a leave isn't a leave day — it looks like one.
+          ...(cell.kind === 'leave' && cell.info?.look === 'rest' ? CELL_STYLE.rest : undefined),
           borderLeft: isOverride ? '3px solid #d46b08' : CELL_STYLE[cell.kind].borderLeft,
           outline: pendingSwapWith ? '2px dashed #9254de' : undefined,
           outlineOffset: pendingSwapWith ? -2 : undefined,
@@ -776,7 +787,7 @@ export const MonthlyScheduleGrid: React.FC = () => {
           </>
         )}
         {cell.kind === 'substituted' && <span style={{ color: '#08979c' }}>ມາແທນ</span>}
-        {cell.kind === 'leave' && <span style={{ color: '#d48806' }}>ລາ</span>}
+        {cell.kind === 'leave' && <LeaveDayText info={cell.info} />}
         {cell.kind === 'swapped' && <span style={{ color: '#c41d7f' }}>ສະຫຼັບກະ</span>}
         {pendingSwapWith && (
           <div style={{ fontSize: 9, color: '#9254de', fontWeight: 600 }}>ສະຫຼັບ</div>
@@ -889,7 +900,7 @@ export const MonthlyScheduleGrid: React.FC = () => {
       todayKey,
       overrideByEmpDate,
       substitutedByEmpDate,
-      approvedLeaveRangesByEmployee,
+      leaveDays,
       shiftLogsByEmployee,
       restRowsByEmployee,
       restChangeByEmpDate,
@@ -1003,7 +1014,8 @@ export const MonthlyScheduleGrid: React.FC = () => {
               `ປັດຈຸບັນ: ${editingCell.start}-${editingCell.end}${editingCell.isOverride ? ' (ແກ້ໄຂພິເສດ)' : ' (ຄ່າປົກກະຕິ)'}`}
             {editingCell?.kind === 'unset' && 'ປັດຈຸບັນ: ຍັງບໍ່ໄດ້ຕັ້ງຄ່າ'}
             {editingCell?.kind === 'substituted' && 'ປັດຈຸບັນ: ມີຄົນອື່ນມາແທນ'}
-            {editingCell?.kind === 'leave' && 'ປັດຈຸບັນ: ລາ (ມີໃບລາອະນຸມັດແລ້ວຄຸມມື້ນີ້)'}
+            {editingCell?.kind === 'leave' &&
+              `ປັດຈຸບັນ: ${editingCell.info ? `${leaveDayLabel(editingCell.info)} — ${leaveDayTitle(editingCell.info)}` : 'ລາ'} (ມີໃບລາອະນຸມັດແລ້ວຄຸມມື້ນີ້)`}
             {editingCovered && `ປັດຈຸບັນ: ໄປເຮັດແທນ ${personLabel(editingCovered)} (${editingOverride?.startTime}-${editingOverride?.endTime})`}
           </Typography.Text>
 

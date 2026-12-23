@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const RestDayHistory = require('../models/RestDayHistory');
 const Employee = require('../models/Employee');
 const Shift = require('../models/Shift');
+const AttendanceDaily = require('../models/AttendanceDaily');
 
 // Which weekdays an employee rests on, as of any given date — from their
 // RestDayHistory rows (models/RestDayHistory.js). Everything that judges a
@@ -30,9 +31,11 @@ function mondayOf(dateKey) {
   return addDays(dateKey, dow === 0 ? -6 : 1 - dow);
 }
 const isDateKey = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+// A date that exists — 2026-02-31 has the shape but rolls over into March.
+const isRealDateKey = (v) => isDateKey(v) && toDateKey(new Date(`${v}T00:00:00`)) === v;
 
-// The Monday after today — the soonest a rest-day change made by hand can
-// start (startOfChange below).
+// The Monday after today — where a rest-day change made by hand starts when
+// no day is picked (startOfChange below).
 function nextMondayAfter(today) {
   return addDays(mondayOf(today), 7);
 }
@@ -84,7 +87,7 @@ async function loadRestDaySchedules(employeeIds, fromKey, toKey) {
       { $group: { _id: '$employee', doc: { $first: '$$ROOT' } } },
       { $replaceRoot: { newRoot: '$doc' } },
     ]);
-  const fields = 'employee effectiveDate previousRestDay newRestDay createdAt';
+  const fields = 'employee effectiveDate previousRestDay newRestDay source createdAt';
   const [latestBefore, firstAfter, inside] = await Promise.all([
     firstPer({ effectiveDate: { $lte: fromKey } }, -1),
     firstPer({ effectiveDate: { $gt: fromKey } }, 1),
@@ -104,6 +107,7 @@ async function loadRestDaySchedules(employeeIds, fromKey, toKey) {
       effectiveDate: row.effectiveDate,
       previousRestDay: row.previousRestDay ?? [],
       newRestDay: row.newRestDay ?? [],
+      source: row.source,
       createdAt: row.createdAt,
     });
   }
@@ -119,19 +123,19 @@ async function restDaysOnFor(employeeId, dateKey) {
   return restDaysOn(schedules.get(String(employeeId)), employee?.defaultRestDay, dateKey);
 }
 
-// When a change made by hand starts: the Monday asked for, which must be
-// after today, else the next Monday. Days up to today are history — only to
-// look at — so a rest day already in force is never changed after the fact,
-// and starting on a Monday keeps every Monday-to-Sunday week on one pattern,
-// with none getting two rest days or none. The same for everyone, someone
-// with no rest day yet included (decided 15/11/2026). `reason`: 'chosen' or
-// 'nextMonday' (none asked for).
+// When a change made by hand starts: the day asked for — today or any day
+// after it, any weekday (decided 18/12/2026; from 15/11 it had to be a coming
+// Monday) — else the next Monday. Days before today are history, only to look
+// at, so a rest day already behind them is never changed after the fact. A
+// week a change starts partway through can end up with two rest days or none:
+// HR sees to that themselves (agreed 18/12/2026). Today itself is settled by
+// settleToday below. The same for everyone, someone with no rest day yet
+// included. `reason`: 'chosen' or 'nextMonday' (none asked for).
 function startOfChange(requestedDate, now = new Date()) {
   const today = toDateKey(now);
   if (!requestedDate) return { effectiveDate: nextMondayAfter(today), reason: 'nextMonday' };
-  if (!isDateKey(requestedDate)) throw badRequest('ວັນທີ່ມີຜົນບໍ່ຖືກຕ້ອງ');
-  if (requestedDate <= today) throw badRequest('ມື້ທີ່ຜ່ານມາແລ້ວ ແກ້ວັນພັກບໍ່ໄດ້ (ເບິ່ງໄດ້ແຕ່ປະຫວັດ) — ເລືອກວັນຈັນລ່ວງໜ້າ');
-  if (weekdayOf(requestedDate) !== 1) throw badRequest('ວັນພັກໃໝ່ຕ້ອງເລີ່ມວັນຈັນລ່ວງໜ້າ');
+  if (!isRealDateKey(requestedDate)) throw badRequest('ວັນທີ່ມີຜົນບໍ່ຖືກຕ້ອງ');
+  if (requestedDate < today) throw badRequest('ມື້ທີ່ຜ່ານມາແລ້ວ ແກ້ວັນພັກບໍ່ໄດ້ (ເບິ່ງໄດ້ແຕ່ປະຫວັດ) — ເລືອກມື້ນີ້ ຫຼື ມື້ຂ້າງໜ້າ');
   return { effectiveDate: requestedDate, reason: 'chosen' };
 }
 
@@ -139,9 +143,9 @@ function startOfChange(requestedDate, now = new Date()) {
 // one place rows are written. A change on a date that already has one
 // replaces it (and one that lands back on what was in force before removes
 // it); the next later change's "previous" is kept pointing at this one; and
-// once in effect (effectiveDate today or earlier — only ever the case for a
-// position swap applied by the system) Employee.defaultRestDay is switched
-// straight away. Returns the row, or null when nothing changes.
+// once in effect (effectiveDate today or earlier — a change by hand that starts
+// today, or a position swap applied by the system) Employee.defaultRestDay is
+// switched straight away. Returns the row, or null when nothing changes.
 async function recordRestDayChange({ employeeId, newRestDay, effectiveDate, source, changedBy, changedByEmail, now = new Date() }) {
   const today = toDateKey(now);
   const employee = await Employee.findById(employeeId, 'defaultRestDay').lean();
@@ -175,7 +179,17 @@ async function recordRestDayChange({ employeeId, newRestDay, effectiveDate, sour
   }
 
   await relinkNextChange(employeeId, effectiveDate, row ? newRestDay : previous);
-  if (effectiveDate <= today) await refreshCurrentRestDay(employeeId, today);
+  if (effectiveDate <= today) {
+    // A change in effect taken out (one made today for today, saved back to
+    // what it changed from) with no change left at all: Employee.defaultRestDay
+    // is all there is, and it still holds what that one set — what it changed
+    // from applies again (as removeRestDayChange does).
+    if (!row && sameDate && !(await RestDayHistory.exists({ employee: employeeId }))) {
+      await Employee.updateOne({ _id: employeeId }, { defaultRestDay: previous });
+    } else {
+      await refreshCurrentRestDay(employeeId, today);
+    }
+  }
   await dropShiftMoveStartsOnRestDays(employeeId, effectiveDate, today);
   return row;
 }
@@ -205,6 +219,57 @@ async function dropShiftMoveStartsOnRestDays(employeeId, fromKey, today = toDate
   return onRest.length;
 }
 
+// The one-off ພັກ settleToday leaves on today, told apart from one HR set.
+const TODAY_KEPT_OFF_NOTE = 'ສ້າງອັດຕະໂນມັດ — ມື້ນີ້ຍັງພັກຕາມວັນພັກເກົ່າ (ຍ້າຍວັນພັກມີຜົນມື້ນີ້)';
+
+// The rest days someone started today on, before any change HR made today —
+// for settleToday, read before a change starting today is saved. `todayRow`:
+// their change dated today, if any; `restNow`: what's in force today. A change
+// HR made today for today (being redone or taken back) gives what it changed
+// from; one dated today but made earlier, or a position swap applied today,
+// was planned ahead, so today started on it. Mirrored in
+// client/src/utils/restDays.ts restDaysThisMorning.
+function restDaysThisMorning(todayRow, restNow, today) {
+  const madeToday = todayRow && todayRow.source !== 'position-swap' && toDateKey(todayRow.createdAt) === today;
+  return madeToday ? todayRow.previousRestDay ?? [] : restNow ?? [];
+}
+
+// A rest-day change that starts today (allowed from 18/12/2026) lands on a day
+// already under way, so today is settled here, after it's saved. Today keeps
+// what it was this morning — a change made after it began never turns it into
+// a ຂາດ (agreed 18/12/2026) — unless the change makes it a rest day:
+//  - a day already decided (scanned — a scan counts as a day worked, rest day
+//    or not — on leave, ມາແທນ, a hand-set ຂາດ) stays as it is;
+//  - off by the rest days now in force: a shift move's start-day entry on it
+//    goes, as dropShiftMoveStartsOnRestDays does for later days, so it really
+//    is off;
+//  - their rest day this morning (`morningRest`: restDaysThisMorning) but a
+//    work day by the new days: it stays off with a one-off ພັກ
+//    (TODAY_KEPT_OFF_NOTE), which HR can take off on ຕັ້ງຄ່າແຜນວຽກ — not over a
+//    day HR set by hand (a one-off time, a cover, a ພັກ, a swap day);
+//  - a work day this morning stays one: no ພັກ of ours is left on it.
+// Saving again or taking the change back the same day settles today again from
+// the same morning. True when today is being kept off.
+async function settleToday({ employeeId, morningRest, now = new Date() }) {
+  const today = toDateKey(now);
+  const dow = weekdayOf(today);
+  const offNow = (await restDaysOnFor(employeeId, today)).includes(dow);
+  const keepOff = !offNow && (morningRest ?? []).includes(dow);
+  if (!keepOff) await Shift.deleteMany({ employee: employeeId, date: today, status: 'rest', note: TODAY_KEPT_OFF_NOTE });
+  if (await AttendanceDaily.exists({ employee: employeeId, date: today })) return false;
+  if (offNow) {
+    // eslint-disable-next-line global-require -- scheduledShiftChange.js requires this file
+    const { SHIFT_CHANGE_PIN_NOTE } = require('./scheduledShiftChange');
+    await Shift.deleteMany({ employee: employeeId, date: today, status: 'scheduled', note: SHIFT_CHANGE_PIN_NOTE });
+    return false;
+  }
+  if (!keepOff) return false;
+  const setForToday = await Shift.find({ employee: employeeId, date: today, status: { $in: ['scheduled', 'swapped', 'rest'] } }, 'status note').lean();
+  if (setForToday.length) return setForToday.length === 1 && setForToday[0].note === TODAY_KEPT_OFF_NOTE;
+  await Shift.create({ employee: employeeId, date: today, status: 'rest', note: TODAY_KEPT_OFF_NOTE });
+  return true;
+}
+
 // A later change still says what it changed FROM — keep that pointing at
 // whatever is in force just before it.
 async function relinkNextChange(employeeId, afterDate, restDaysBefore) {
@@ -222,10 +287,11 @@ async function refreshCurrentRestDay(employeeId, today) {
   if (!sameRestDays(current, employee?.defaultRestDay)) await Employee.updateOne({ _id: employeeId }, { defaultRestDay: current });
 }
 
-// Cancels a change that hasn't taken effect yet.
+// Cancels a change that hasn't taken effect yet. (One made today that started
+// today is taken back by DELETE /rest-day-history/:id with removeRestDayChange.)
 async function cancelRestDayChange(row, now = new Date()) {
   if (row.effectiveDate <= toDateKey(now)) {
-    const err = new Error('ຍົກເລີກໄດ້ສະເພາະການປ່ຽນທີ່ຍັງບໍ່ທັນມີຜົນ');
+    const err = new Error('ຍົກເລີກໄດ້ສະເພາະການປ່ຽນທີ່ຍັງບໍ່ທັນມີຜົນ ຫຼື ທີ່ເຮັດມື້ນີ້ແລະມີຜົນມື້ນີ້');
     err.status = 400;
     throw err;
   }
@@ -312,6 +378,9 @@ module.exports = {
   nextMondayAfter,
   recordRestDayChange,
   dropShiftMoveStartsOnRestDays,
+  restDaysThisMorning,
+  settleToday,
+  TODAY_KEPT_OFF_NOTE,
   cancelRestDayChange,
   removeRestDayChange,
   applyDueRestDayChanges,

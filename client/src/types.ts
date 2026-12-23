@@ -46,7 +46,16 @@ export interface RestDayScheduleRow {
   effectiveDate: string;
   previousRestDay: number[];
   newRestDay: number[];
+  source?: string;
   createdAt: string;
+}
+
+// What today is so far, for a rest-day change starting today
+// (server/src/utils/restDaySchedule.js settleToday; utils/restDays.ts todayOutcome).
+export interface RestDayToday {
+  restThisMorning: number[]; // what today started on, before any change made today
+  restNow: number[]; // what's in force today right now
+  recorded: boolean; // today already has an attendance record — a scan, mostly
 }
 
 // What saving a recurring rest day would do (POST /rest-day-history/preview) —
@@ -55,10 +64,10 @@ export interface RestDayChangePlan {
   restDays: number[];
   redirected: boolean;
   effectiveDate: string;
-  // 'chosen': the Monday asked for; 'nextMonday': none asked
+  // 'chosen': the day asked for (today or later); 'nextMonday': none asked
   // (server/src/utils/restDaySchedule.js startOfChange).
   reason: 'chosen' | 'nextMonday';
-  defaultStart: string; // next Monday — the soonest a change can start
+  defaultStart: string; // next Monday — where the date picker starts
   before: number[]; // what they rest on the day before effectiveDate
   unchanged: boolean;
   replaces: { _id: string; effectiveDate: string; newRestDay: number[] }[]; // the change already waiting on effectiveDate
@@ -66,6 +75,10 @@ export interface RestDayChangePlan {
   conflicts: { date: string; startTime?: string; endTime?: string }[];
   leavesAffected: number;
   leavesRecalculated?: number;
+  startsToday?: RestDayToday | null; // set when effectiveDate is today
+  // From the save of a change starting today: today was their rest day and
+  // stays off (one-off ພັກ), since it hadn't been scanned (restDaySchedule.js settleToday).
+  keptOffToday?: boolean;
 }
 
 // ວາງແຜນວັນພັກ (POST /rest-day-history/bulk/preview): what saving each
@@ -81,6 +94,7 @@ export interface RestDayPlanRow {
   action: 'change' | 'replace' | 'cancel' | 'none';
   conflicts?: { date: string; startTime?: string; endTime?: string }[];
   leavesAffected?: number;
+  today?: RestDayToday; // set when the plan starts today
   error?: string;
 }
 
@@ -95,6 +109,8 @@ export interface RestDayPlanResult {
   changed: number;
   cancelled: number;
   leavesRecalculated: number;
+  // A plan starting today: how many people stay off today (see RestDayChangePlan.keptOffToday).
+  keptOffToday?: number;
 }
 
 export interface Employee {

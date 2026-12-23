@@ -5,11 +5,12 @@ import dayjs from 'dayjs';
 import type { Employee, RestDayPlanPreview, RestDayPlanResult, RestDayPlanRow, RestDayScheduleRow } from '../../types';
 import { API_URL, axiosInstance } from '../../providers/axios';
 import { WEEKDAY_OPTIONS } from '../../utils/weekdays';
-import { groupRestRowsByEmployee, restDaysOn } from '../../utils/restDays';
+import { groupRestRowsByEmployee, restDaysOn, restDaysThisMorning, todayOutcome, TODAY_OUTCOME_TEXT, type TodayOutcome } from '../../utils/restDays';
 
 // ວາງແຜນວັນພັກ's planning pieces (used by covers.tsx in planner mode): what's set
-// around the plan's Monday, the picks not saved yet, and checking then saving
-// them (routes/restDayHistory.js planMany).
+// around the day the plan starts (today or later, any weekday — from 18/12/2026),
+// the picks not saved yet, and checking then saving them (routes/restDayHistory.js
+// planMany).
 
 export const sameDays = (a: number[], b: number[]) => a.length === b.length && a.every((d) => b.includes(d));
 
@@ -32,8 +33,9 @@ const personLabel = (row: RestDayPlanRow) => `${row.employeeCode ?? ''} ${row.na
 
 export type RestDayPlanChange = { employee: string; restDays: number[] };
 
-// Each person's rest days around the plan's Monday: what applies the day before
-// it, and any change already waiting on it. Fetches nothing while `start` is null.
+// Each person's rest days around the day the plan starts: what applies the day
+// before it, and any change already on it. Fetches nothing while `start` is null.
+// `morningOf`: on a plan starting today, the rest days today started on.
 export function useRestDayPlanSchedule(start: string | null) {
   const dayBefore = start ? dayjs(start).subtract(1, 'day').format('YYYY-MM-DD') : '';
   const { data, isLoading, refetch } = useCustom<RestDayScheduleRow[]>({
@@ -50,7 +52,8 @@ export function useRestDayPlanSchedule(start: string | null) {
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .pop();
   const plannedOf = (emp: Employee) => waitingOf(emp)?.newRestDay ?? beforeOf(emp);
-  return { rowsByEmployee, isLoading, refetch, beforeOf, waitingOf, plannedOf };
+  const morningOf = (emp: Employee) => restDaysThisMorning(waitingOf(emp), plannedOf(emp), dayjs().format('YYYY-MM-DD'));
+  return { rowsByEmployee, isLoading, refetch, beforeOf, waitingOf, plannedOf, morningOf };
 }
 
 // Checks a plan with the server, shows what saving it would do, and saves it
@@ -83,12 +86,14 @@ export function useRestDayPlanReview(start: string, onSaved: () => void) {
     setSaving(true);
     try {
       const { data } = await axiosInstance.post<RestDayPlanResult>(`${API_URL}/rest-day-history/bulk`, { effectiveDate: start, changes });
+      const fromToday = data.effectiveDate === dayjs().format('YYYY-MM-DD');
       notify?.({
         type: 'success',
         message: [
-          `ບັນທຶກແຜນວັນພັກແລ້ວ — ມີຜົນແຕ່ ${dayjs(data.effectiveDate).format('DD/MM/YYYY')}`,
+          `ບັນທຶກແຜນວັນພັກແລ້ວ — ມີຜົນແຕ່ ${dayjs(data.effectiveDate).format('DD/MM/YYYY')}${fromToday ? ' (ມື້ນີ້)' : ''}`,
           `ປ່ຽນ ${data.changed} ຄົນ`,
           data.cancelled ? `ຍົກເລີກແຜນເດີມ ${data.cancelled} ຄົນ` : '',
+          data.keptOffToday ? `ມື້ນີ້ຍັງພັກຕາມວັນພັກເກົ່າ ${data.keptOffToday} ຄົນ` : '',
           data.leavesRecalculated ? `ຄິດໃບລາໃໝ່ ${data.leavesRecalculated} ໃບ` : '',
         ]
           .filter(Boolean)
@@ -112,10 +117,19 @@ export function useRestDayPlanReview(start: string, onSaved: () => void) {
   const withConflicts = reviewRows.filter((r) => r.conflicts?.length);
   const leavesToRecalculate = reviewRows.reduce((sum, r) => sum + (r.leavesAffected ?? 0), 0);
   const cancelCount = reviewRows.filter((r) => r.action === 'cancel').length;
+  // Starting today: who saving it changes today for, and how (settleToday).
+  const startsToday = start === dayjs().format('YYYY-MM-DD');
+  const todayGroups = new Map<Exclude<TodayOutcome, null>, RestDayPlanRow[]>();
+  if (startsToday) {
+    for (const r of reviewRows) {
+      const outcome = r.today && r.restDays ? todayOutcome(r.today, r.restDays, dayjs().day()) : null;
+      if (outcome) todayGroups.set(outcome, [...(todayGroups.get(outcome) ?? []), r]);
+    }
+  }
 
   const reviewModal = (
     <Modal
-      title={`ກວດແຜນວັນພັກ — ມີຜົນແຕ່ ${dayjs(start).format('dddd DD/MM/YYYY')}`}
+      title={`ກວດແຜນວັນພັກ — ມີຜົນແຕ່ ${dayjs(start).format('dddd DD/MM/YYYY')}${startsToday ? ' (ມື້ນີ້)' : ''}`}
       open={!!review}
       width={760}
       onCancel={() => setReview(null)}
@@ -148,6 +162,21 @@ export function useRestDayPlanReview(start: string, onSaved: () => void) {
             ))}
           />
         )}
+        {startsToday && (
+          <Alert
+            className="rest-plan-today"
+            type={todayGroups.has('backToWork') ? 'warning' : 'info'}
+            showIcon
+            message="ມີຜົນມື້ນີ້ — ວັນພັກໃໝ່ມີຜົນທັນທີທີ່ບັນທຶກ"
+            description={(['keptOff', 'restsNow', 'backToWork', 'recorded'] as const).map((outcome) =>
+              todayGroups.has(outcome) ? (
+                <div key={outcome}>
+                  {TODAY_OUTCOME_TEXT[outcome]}: {todayGroups.get(outcome)!.map(personLabel).join(', ')}
+                </div>
+              ) : null
+            )}
+          />
+        )}
         {redirected.length > 0 && (
           <Alert
             type="warning"
@@ -176,7 +205,7 @@ export function useRestDayPlanReview(start: string, onSaved: () => void) {
           <Table.Column title="ລະຫັດ" dataIndex="employeeCode" width={80} />
           <Table.Column title="ຊື່" dataIndex="name" />
           <Table.Column title="ກ່ອນ" width={120} render={(_, r: RestDayPlanRow) => restDaysLabel(r.before)} />
-          <Table.Column title="ແຕ່ວັນຈັນນັ້ນ" width={120} render={(_, r: RestDayPlanRow) => <Typography.Text strong>{restDaysLabel(r.restDays)}</Typography.Text>} />
+          <Table.Column title={`ແຕ່ ${dayjs(start).format('DD/MM')}`} width={120} render={(_, r: RestDayPlanRow) => <Typography.Text strong>{restDaysLabel(r.restDays)}</Typography.Text>} />
           <Table.Column
             title=""
             width={130}
@@ -190,11 +219,11 @@ export function useRestDayPlanReview(start: string, onSaved: () => void) {
   return { checkPlan, checking, reviewModal };
 }
 
-// The Monday being planned from and the rest days picked, not saved yet. Lives
+// The day being planned from and the rest days picked, not saved yet. Lives
 // outside the page's state so a click redraws that person's row, and starting
 // to plan redraws no cell at all, instead of every cell in the table.
 export function createPlanDraft() {
-  let monday: string | null = null;
+  let start: string | null = null;
   let edits: Record<string, number[]> = {};
   const everyone = new Set<() => void>();
   const byEmployee = new Map<string, Set<() => void>>();
@@ -209,9 +238,9 @@ export function createPlanDraft() {
     emit();
   };
   return {
-    monday: () => monday,
-    setMonday(next: string | null) {
-      monday = next;
+    start: () => start,
+    setStart(next: string | null) {
+      start = next;
       refresh();
     },
     refresh,
@@ -258,8 +287,8 @@ export const PlannedCell: React.FC<{ draft: PlanDraft; employeeId: string; rende
   return <>{render(picked)}</>;
 };
 
-// The save bar of ວາງແຜນວັນພັກ (covers.tsx, planner mode): from the week's Monday,
-// how many people so far, and the way on to the check and save below.
+// The save bar of ວາງແຜນວັນພັກ (covers.tsx, planner mode): from which day, how
+// many people so far, and the way on to the check and save below.
 export const RestDayPlanBar: React.FC<{
   draft: PlanDraft;
   start: string;
@@ -312,7 +341,10 @@ export const RestDayPlanBar: React.FC<{
       }}
     >
       <Space wrap>
-        <Typography.Text strong>ຍ້າຍວັນພັກ — ມີຜົນແຕ່ {dayjs(start).format('dddd DD/MM/YYYY')}</Typography.Text>
+        <Typography.Text strong>
+          ຍ້າຍວັນພັກ — ມີຜົນແຕ່ {dayjs(start).format('dddd DD/MM/YYYY')}
+          {start === dayjs().format('YYYY-MM-DD') ? ' (ມື້ນີ້)' : ''}
+        </Typography.Text>
         <Button disabled={!Object.keys(edits).length} onClick={() => draft.clear()}>
           ລ້າງການແກ້ໄຂ
         </Button>

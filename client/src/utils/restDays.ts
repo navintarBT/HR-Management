@@ -1,5 +1,5 @@
-import type { Dayjs } from 'dayjs';
-import type { Employee, RestDayScheduleRow } from '../types';
+import dayjs, { type Dayjs } from 'dayjs';
+import type { Employee, RestDayHistory, RestDayScheduleRow, RestDayToday } from '../types';
 
 // An employee's own restrictedRestDays (ຕັ້ງຄ່າສະເພາະລາຍບຸກຄົນ) fully replaces
 // the position's when non-empty — same precedence as the server's
@@ -20,16 +20,14 @@ export function firstMondayOfMonthAfter(today: Dayjs): Dayjs {
   return monday;
 }
 
-// The Mondays a rest-day change can start on: each one after today, `weeks`
-// of them — every Monday-to-Sunday week then rests on one pattern.
+// The coming Mondays, `weeks` of them, the first after today — the weeks
+// ວາງແຜນວັນພັກ offers ahead, and the default start of a rest-day change
+// (from 18/12/2026 one can start today or any later day, any weekday).
 export function upcomingMondays(today: Dayjs, weeks = 17): Dayjs[] {
   const day = today.startOf('day');
   const next = day.subtract((day.day() + 6) % 7, 'day').add(7, 'day');
   return Array.from({ length: weeks }, (_, i) => next.add(i * 7, 'day'));
 }
-
-export const mondayOptionLabel = (monday: Dayjs) =>
-  `${monday.format('dddd DD/MM/YYYY')}${monday.date() <= 7 ? ` — ຈັນທຳອິດຂອງເດືອນ${monday.format('MMMM')}` : ''}`;
 
 // Same value as FROM_THE_START in server/src/utils/restDaySchedule.js — the
 // effectiveDate of a row that set someone's rest day up before changes had
@@ -64,3 +62,44 @@ export function groupRestRowsByEmployee(rows: RestDayScheduleRow[] | undefined) 
   }
   return map;
 }
+
+// Mirrors restDaysThisMorning in server/src/utils/restDaySchedule.js — the rest
+// days someone started today on, before any change HR made today: a change made
+// today for today gives what it changed from; else what's in force today.
+export function restDaysThisMorning(todayRow: RestDayScheduleRow | undefined, restNow: number[], todayKey: string): number[] {
+  const madeToday = !!todayRow && todayRow.source !== 'position-swap' && dayjs(todayRow.createdAt).format('YYYY-MM-DD') === todayKey;
+  return madeToday ? todayRow.previousRestDay ?? [] : restNow;
+}
+
+// A change HR made today that started today, which can still be taken back
+// today (DELETE /rest-day-history/:id) — one not in effect yet always can.
+export const takenBackToday = (r: RestDayHistory, todayKey: string) =>
+  r.effectiveDate === todayKey && r.source !== 'position-swap' && dayjs(r.createdAt).format('YYYY-MM-DD') === todayKey;
+
+// What saving `next` from today does to today, as settleToday in
+// server/src/utils/restDaySchedule.js does it — today keeps what it was this
+// morning unless the change makes it a rest day, and a day already recorded
+// (scanned) stays as recorded:
+//  'restsNow'   — a work day becomes a rest day now;
+//  'keptOff'    — their rest day this morning stays off today;
+//  'backToWork' — off only by a change made earlier today, a work day again;
+//  'recorded'   — the rest day moves on or off today, but today is already
+//                 scanned, which counts as a day worked either way;
+//  null         — nothing changes for today.
+export type TodayOutcome = 'restsNow' | 'keptOff' | 'backToWork' | 'recorded' | null;
+export function todayOutcome(today: RestDayToday, next: number[], dow: number): TodayOutcome {
+  const offNow = today.restNow.includes(dow);
+  const offNext = next.includes(dow);
+  const offMorning = today.restThisMorning.includes(dow);
+  if (today.recorded) return offNext !== offNow || offNext !== offMorning ? 'recorded' : null;
+  if (offNext) return offNow ? null : 'restsNow';
+  if (offMorning) return 'keptOff';
+  return offNow ? 'backToWork' : null;
+}
+
+export const TODAY_OUTCOME_TEXT: Record<Exclude<TodayOutcome, null>, string> = {
+  restsNow: 'ມື້ນີ້ເປັນມື້ພັກທັນທີ — ຖ້າມາສະແກນມື້ນີ້ ຍັງນັບເປັນມື້ເຮັດວຽກ',
+  keptOff: 'ມື້ນີ້ຍັງເປັນມື້ພັກ (ວັນພັກເກົ່າ) ບໍ່ນັບຂາດ — ວັນພັກໃໝ່ເລີ່ມນັບແຕ່ມື້ນີ້ໄປ; ຖ້າມາສະແກນມື້ນີ້ ນັບເປັນມື້ເຮັດວຽກ',
+  backToWork: 'ມື້ນີ້ກັບເປັນມື້ເຮັດວຽກ — ຖ້າບໍ່ມາສະແກນ ຈະນັບຂາດ',
+  recorded: 'ມື້ນີ້ສະແກນແລ້ວ — ນັບເປັນມື້ເຮັດວຽກຕາມການສະແກນ',
+};

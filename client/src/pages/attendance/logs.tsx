@@ -10,6 +10,7 @@ import type {
   Department,
   Employee,
   Identity,
+  Leave,
   Position,
   Shift,
   ScheduledPositionSwap,
@@ -23,6 +24,7 @@ import { lateDeductionText, lateLabel } from '../../utils/lateSeverity';
 import { groupLogsByEmployee, shiftOnDate } from '../../utils/shiftHistory';
 import { groupRestRowsByEmployee, restDaysOn } from '../../utils/restDays';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
+import { leaveDayIndex, leaveDayLabel, leaveDayTitle } from '../../utils/leaveDays';
 import { worksNights } from '../../utils/substituteRule';
 import { ScanEvidenceView } from '../../components/ScanEvidenceView';
 import { downloadCsv, downloadXlsx, type SheetSpec } from '../../utils/exportSheet';
@@ -69,6 +71,8 @@ const CELL_STYLE: Record<string, { bg: string; text: string; label: string }> = 
   incomplete: { bg: '#f9f0ff', text: '#722ed1', label: 'ສະແກນຄັ້ງດຽວ' },
   absent: { bg: '#fff1f0', text: '#cf1322', label: 'ຂາດວຽກ' },
   leave: { bg: '#e6f4ff', text: '#1677ff', label: 'ລາ' },
+  // Not a status: a ລາ day that is one of its leave's free days (leaveDayIndex).
+  grace: { bg: '#e6f4ff', text: '#1677ff', label: 'ປ' },
   rest: { bg: '#f6ffed', text: '#389e0d', label: 'ພັກ' },
   substituted: { bg: '#e6fffb', text: '#08979c', label: 'ມາແທນ' },
   swapped: { bg: '#fff0f6', text: '#c41d7f', label: 'ສະຫຼັບກະ' },
@@ -262,6 +266,21 @@ const AttendanceSummaryGrid: React.FC = () => {
     }
     return map;
   }, [dailyRows]);
+
+  // A ລາ day reads ປ when it's one of its leave's free days, ພັກ / ຮ້ານປິດ when
+  // it's a rest day or holiday inside the leave (not a leave day), ໝົດສິດລາ
+  // past the year's ວັນພັກປະຈຳປີ — the same split ສະຫຼຸບມື້ເຮັດວຽກ counts
+  // (leaveDayIndex). Approved leaves touching the range, the whole leave each.
+  const { data: approvedLeavesData } = useList<Leave>({
+    resource: 'leaves',
+    filters: [
+      { field: 'status', operator: 'eq', value: 'approved' },
+      { field: 'from', operator: 'eq', value: rangeStartKey },
+      { field: 'to', operator: 'eq', value: rangeEndKey },
+    ],
+    pagination: { pageSize: ALL_EMPLOYEES_PAGE_SIZE * 31, mode: 'server' },
+  });
+  const leaveDays = useMemo(() => leaveDayIndex(approvedLeavesData?.data ?? []), [approvedLeavesData?.data]);
 
   // Real Shift overrides (a one-off personal rest day, or a company holiday)
   // don't create an AttendanceDaily row — nothing was scanned — so they need
@@ -594,7 +613,18 @@ const AttendanceSummaryGrid: React.FC = () => {
           ? dayjs(r.lastOut).format('HH:mm')
           : '';
 
-    const style = row ? CELL_STYLE[row.status] : undefined;
+    const leaveDay = row?.status === 'leave' ? leaveDays.get(`${emp._id}_${dateKey}`) : undefined;
+    const style = leaveDay
+      ? leaveDay.look === 'free'
+        ? CELL_STYLE.grace
+        : leaveDay.look === 'rest'
+          ? CELL_STYLE.rest
+          : leaveDay.look === 'overQuota'
+            ? CELL_STYLE.absent
+            : CELL_STYLE.leave
+      : row
+        ? CELL_STYLE[row.status]
+        : undefined;
     if (style) {
       const severity = row!.status === 'absent' ? absentSeverity(emp, day, row!) : null;
       // Still ລາ — the leave decides — but scanned anyway, so HR
@@ -608,7 +638,7 @@ const AttendanceSummaryGrid: React.FC = () => {
             ? `${style.label} · ຊ້າ (${lateCost})`
             : row!.status === 'absent'
             ? `${style.label}${severity ? ` (${severity})` : ''}${row!.disciplinaryNote ? ' ⚠' : ''}`
-            : `${style.label}${scannedOnLeave ? ' ⚠' : ''}${row!.autoFilledReason ? ' ↺' : ''}`;
+            : `${leaveDay ? leaveDayLabel(leaveDay) : style.label}${leaveDay?.look === 'overQuota' && leaveDay.severity ? ` (${leaveDay.severity})` : ''}${scannedOnLeave ? ' ⚠' : ''}${row!.autoFilledReason ? ' ↺' : ''}`;
       const note = row!.disciplinaryNote
         ? `ລົງໂທດ: ${row!.disciplinaryNote}`
         : scannedOnLeave
@@ -617,7 +647,7 @@ const AttendanceSummaryGrid: React.FC = () => {
             ? `ລົງເວລາຍ້ອນຫຼັງ: ${row!.autoFilledReason}`
             : undefined;
       const judged = judgedShiftOf(emp, dateKey, row!);
-      const title = [note, judged ? judgedShiftTitle(judged) : undefined].filter(Boolean).join('\n') || undefined;
+      const title = [leaveDay ? leaveDayTitle(leaveDay) : undefined, note, judged ? judgedShiftTitle(judged) : undefined].filter(Boolean).join('\n') || undefined;
       return { kind: 'status', label, time: timeText(row!) || undefined, bg: style.bg, text: style.text, title, shift: judged && !judged.perDay ? judged.shift : undefined };
     }
     if (row?.firstIn) {
@@ -665,9 +695,9 @@ const AttendanceSummaryGrid: React.FC = () => {
       title: `ປະຫວັດການສະແກນເຂົ້າ-ອອກວຽກ${filters ? ` ${filters}` : ' ທັງໝົດ'} ວັນທີ ${range0} - ${range1}`,
       printedAt: dayjs().format('DD/MM/YYYY HH:mm'),
       frozenColumns: 4,
-      legend: (['late', 'incomplete', 'absent', 'leave', 'rest', 'substituted', 'swapped'] as const).map((k) => ({
+      legend: (['late', 'incomplete', 'absent', 'leave', 'grace', 'rest', 'substituted', 'swapped'] as const).map((k) => ({
         label: CELL_STYLE[k].label,
-        text: '',
+        text: k === 'grace' ? 'ລາມື້ຟຣີ' : '',
         color: CELL_STYLE[k].text,
       })),
       columns: [
@@ -827,6 +857,7 @@ const AttendanceSummaryGrid: React.FC = () => {
               { color: CELL_STYLE.incomplete.text, label: 'ສະແກນຄັ້ງດຽວ' },
               { color: CELL_STYLE.absent.text, label: 'ຂາດວຽກ (X2) = ວັນທຳມະດາ, (X3) = ວັນຫ້າມພັກຂອງຕຳແໜ່ງ, (X1-X3) = ວັນຫ້າມຂາດທີ່ຕັ້ງໄວ້ສະເພາະ' },
               { color: CELL_STYLE.leave.text, label: 'ລາ (ລາ ⚠ = ມີການສະແກນໃນມື້ລາ, ກວດເບິ່ງ)' },
+              { color: CELL_STYLE.grace.text, label: 'ປ = ລາມື້ຟຣີ (ຄົບ 1 ປີ: 3 ມື້ທຳອິດຂອງໃບລາບໍ່ຕັດ)' },
               { color: CELL_STYLE.rest.text, label: 'ພັກ / ຮ້ານປິດ' },
               { color: CELL_STYLE.substituted.text, label: 'ມາແທນ' },
               { color: CELL_STYLE.swapped.text, label: 'ສະຫຼັບກະ (ບໍ່ມີກະຍ້ອນມື້ສະຫຼັບຕຳແໜ່ງ)' },
