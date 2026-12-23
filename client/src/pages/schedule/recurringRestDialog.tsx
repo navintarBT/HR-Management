@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useInvalidate, useNotification } from '@refinedev/core';
-import { Button, DatePicker, Modal, Popconfirm, Select, Space, Typography } from 'antd';
+import { useGetIdentity, useInvalidate, useNotification } from '@refinedev/core';
+import { Button, DatePicker, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
-import type { Employee, RestDayChangePlan, RestDayHistory } from '../../types';
+import type { Employee, Identity, RestDayChangePlan, RestDayHistory } from '../../types';
 import { API_URL, axiosInstance } from '../../providers/axios';
 import { WEEKDAY_OPTIONS } from '../../utils/weekdays';
 import {
@@ -13,6 +13,7 @@ import {
   todayOutcome,
   TODAY_OUTCOME_TEXT,
 } from '../../utils/restDays';
+import { RestDayCorrectionDialog } from './restDayCorrection';
 
 // How many changes already in effect the dialog lists, latest first.
 const PAST_SHOWN = 5;
@@ -47,6 +48,10 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
   const todayKey = dayjs().format('YYYY-MM-DD');
   const invalidate = useInvalidate();
   const { open: notify } = useNotification();
+  // ແກ້ວັນພັກຍ້ອນຫຼັງ (days already past) is for an admin only.
+  const { data: identity } = useGetIdentity<Identity>();
+  const isAdmin = identity?.role === 'admin';
+  const [correcting, setCorrecting] = useState(false);
 
   // A recurring weekly rest day — set once here and it applies to every
   // matching weekday automatically, with no per-day clicking and no Shift
@@ -267,6 +272,11 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 8 }}>
           ວັນພັກປະຈຸບັນ: <Typography.Text strong>{restDaysLabel(recurringRestFor?.defaultRestDay ?? [])}</Typography.Text>
+          {isAdmin && (
+            <Button size="small" type="link" className="rest-correction-open" onClick={() => setCorrecting(true)}>
+              🛠 ແກ້ວັນພັກຍ້ອນຫຼັງ
+            </Button>
+          )}
         </Typography.Paragraph>
         {!!waitingRestChanges?.length && (
           <div style={{ marginBottom: 12, padding: '8px 12px', background: '#f9f0ff', borderRadius: 6 }}>
@@ -300,6 +310,11 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
                 <Typography.Text type="secondary">
                   {effectiveDateOf(r) === REST_DAY_FROM_THE_START ? 'ຕັ້ງແຕ່ເລີ່ມຕົ້ນ' : `ແຕ່ ${dayjs(effectiveDateOf(r)).format('dddd DD/MM/YYYY')}`}
                   {effectiveDateOf(r) === todayKey ? ' (ມື້ນີ້)' : ''}: {restDaysLabel(r.newRestDay ?? [])}
+                  {r.source === 'correction' && (
+                    <Tag color="purple" style={{ marginLeft: 6 }}>
+                      ແກ້ຍ້ອນຫຼັງ
+                    </Tag>
+                  )}
                 </Typography.Text>
                 {/* Made today and started today: can still be taken back today. */}
                 {takenBackToday(r, todayKey) && (
@@ -337,7 +352,7 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
             {startsToday
               ? 'ມື້ນີ້ — ວັນພັກໃໝ່ມີຜົນທັນທີທີ່ບັນທຶກ. '
               : ''}
-            ເລືອກໄດ້ແຕ່ມື້ນີ້ເປັນຕົ້ນໄປ ວັນໃດກໍໄດ້ — ມື້ທີ່ຜ່ານມາແລ້ວແກ້ບໍ່ໄດ້ ເບິ່ງໄດ້ແຕ່ປະຫວັດ
+            ເລືອກໄດ້ແຕ່ມື້ນີ້ເປັນຕົ້ນໄປ ວັນໃດກໍໄດ້ — ມື້ທີ່ຜ່ານມາແລ້ວ{isAdmin ? ' ແກ້ໄດ້ທີ່ 🛠 ແກ້ວັນພັກຍ້ອນຫຼັງ (ແອດມິນ)' : 'ແກ້ບໍ່ໄດ້ ເບິ່ງໄດ້ແຕ່ປະຫວັດ'}
           </Typography.Text>
         </div>
         <Typography.Text>ວັນພັກ</Typography.Text>
@@ -428,6 +443,16 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
           <Button danger style={{ marginTop: 12 }} onClick={() => pickRestDays([])}>
             ຍົກເລີກວັນພັກປະຈຳ
           </Button>
+        )}
+        {isAdmin && (
+          <RestDayCorrectionDialog
+            employee={correcting ? recurringRestFor : null}
+            onClose={() => setCorrecting(false)}
+            onSaved={() => {
+              afterRestDayChange();
+              setRestReload((n) => n + 1);
+            }}
+          />
         )}
       </Modal>
   );

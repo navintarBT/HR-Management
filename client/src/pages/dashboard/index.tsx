@@ -64,6 +64,7 @@ import { AttendanceStatusTag, LeaveTypeTag, employeeStatusMap } from '../../comp
 import { REST_DAY_FROM_THE_START } from '../../utils/restDays';
 import { DepartmentDayReportCard } from './DepartmentDayReport';
 import { DataQualityTags, dataQualityEntries } from '../../components/DataQualityPanel';
+import { RestDayAlertBanner } from './RestDayAlerts';
 
 const CARD_RADIUS = 12;
 const CARD_BODY_PADDING = 20;
@@ -366,6 +367,8 @@ export const DashboardPage: React.FC = () => {
           }
         />
       )}
+
+      {isAdmin && <RestDayAlertBanner refreshSignal={refreshSignal} />}
 
       <div
         style={{

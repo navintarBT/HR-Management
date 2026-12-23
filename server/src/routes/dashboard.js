@@ -14,6 +14,7 @@ const { toDateKey, pickDayOverride } = require('../utils/attendanceProcessor');
 const { loadRestDaySchedules, restDaysOn } = require('../utils/restDaySchedule');
 const { shiftOnDate } = require('../utils/shiftHistory');
 const { followsIrregularRule } = require('../utils/substituteRule');
+const { restDayAlerts } = require('../utils/restDayAlerts');
 
 const router = express.Router();
 
@@ -426,6 +427,16 @@ router.get('/data-quality/:key', authenticate, requireRole('admin', 'manager'), 
       .sort({ employeeCode: 1 })
       .lean();
     res.json(people);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ວັນພັກອາດບໍ່ຖືກ — people whose rest day on file doesn't look like the day
+// they really take off (utils/restDayAlerts.js), for the dashboard's warning.
+router.get('/rest-day-alerts', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
+  try {
+    res.json(await restDayAlerts());
   } catch (err) {
     next(err);
   }

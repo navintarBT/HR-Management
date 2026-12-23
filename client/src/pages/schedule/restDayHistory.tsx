@@ -150,6 +150,11 @@ export const RestDayHistoryPage: React.FC = () => {
                 <span>{dayjs(effectiveDateOf(r)).format('DD/MM/YYYY')}</span>
               )}
               {effectiveDateOf(r) > todayKey ? <Tag color="orange">ລໍຖ້າມີຜົນ</Tag> : <Tag color="green">ມີຜົນແລ້ວ</Tag>}
+              {r.source === 'correction' && (
+                <Tag color="purple" title="ແອດມິນແກ້ວັນພັກຂອງມື້ທີ່ຜ່ານມາ — ຍົກເລີກໄດ້ທີ່ 🛠 ແກ້ວັນພັກຍ້ອນຫຼັງ">
+                  ແກ້ຍ້ອນຫຼັງ
+                </Tag>
+              )}
             </Space>
           )}
         />

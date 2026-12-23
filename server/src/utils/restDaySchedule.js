@@ -227,10 +227,13 @@ const TODAY_KEPT_OFF_NOTE = 'ສ້າງອັດຕະໂນມັດ — ມ�
 // their change dated today, if any; `restNow`: what's in force today. A change
 // HR made today for today (being redone or taken back) gives what it changed
 // from; one dated today but made earlier, or a position swap applied today,
-// was planned ahead, so today started on it. Mirrored in
-// client/src/utils/restDays.ts restDaysThisMorning.
+// was planned ahead, so today started on it. A back-dated correction's row on
+// today only puts back what was in force today (restDayCorrection.js), so
+// today started on it too. Mirrored in client/src/utils/restDays.ts
+// restDaysThisMorning.
+const NOT_MADE_TODAY_SOURCES = ['position-swap', 'correction'];
 function restDaysThisMorning(todayRow, restNow, today) {
-  const madeToday = todayRow && todayRow.source !== 'position-swap' && toDateKey(todayRow.createdAt) === today;
+  const madeToday = todayRow && !NOT_MADE_TODAY_SOURCES.includes(todayRow.source) && toDateKey(todayRow.createdAt) === today;
   return madeToday ? todayRow.previousRestDay ?? [] : restNow ?? [];
 }
 
@@ -389,6 +392,8 @@ module.exports = {
   addDays,
   weekdayOf,
   isDateKey,
+  isRealDateKey,
   badRequest,
+  sortRows,
   FROM_THE_START,
 };

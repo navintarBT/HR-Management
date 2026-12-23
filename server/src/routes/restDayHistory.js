@@ -26,6 +26,8 @@ const {
 } = require('../utils/restDaySchedule');
 const { recomputeLeavesAfterRestChange } = require('../utils/leaveDeduction');
 const { toDateKey } = require('../utils/attendanceProcessor');
+const RestDayCorrection = require('../models/RestDayCorrection');
+const { previewCorrection, applyCorrection, undoCorrection } = require('../utils/restDayCorrection');
 
 const router = express.Router();
 // How far ahead a queued shift on a new rest day is still worth warning about.
@@ -302,6 +304,56 @@ router.post('/bulk', authenticate, requireRole('admin', 'manager'), async (req, 
   }
 });
 
+// ແກ້ວັນພັກຍ້ອນຫຼັງ (utils/restDayCorrection.js) — admin only: it rewrites
+// days already past (history, the sweep's ຂາດ, leaves). Above /:id so the
+// paths aren't read as an id.
+router.post('/corrections/preview', authenticate, requireRole('admin'), async (req, res, next) => {
+  try {
+    res.json(await previewCorrection(req.body));
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
+});
+
+router.post('/corrections', authenticate, requireRole('admin'), async (req, res, next) => {
+  try {
+    res.status(201).json(await applyCorrection(req.body, req.user));
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
+});
+
+router.get('/corrections', authenticate, requireRole('admin'), async (req, res, next) => {
+  try {
+    const query = {};
+    if (req.query.employee) {
+      if (!mongoose.isValidObjectId(req.query.employee)) return res.status(400).json({ message: 'employee ບໍ່ຖືກຕ້ອງ' });
+      query.employee = req.query.employee;
+    }
+    const items = await RestDayCorrection.find(query, '-removedRows -removedAbsences')
+      .populate('employee', 'employeeCode firstName lastName')
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+    res.json(items);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/corrections/:id/undo', authenticate, requireRole('admin'), async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Not found' });
+    const { correction, notRestored, leavesRecalculated } = await undoCorrection(req.params.id, req.user);
+    res.json({ id: correction._id, undoneAt: correction.undoneAt, notRestored, leavesRecalculated });
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ message: err.message });
+    next(err);
+  }
+});
+
 // Cancels a change that hasn't taken effect yet — or one HR made today that
 // started today, taken back the same day (from 18/12/2026): the rest days
 // in force today go back to what they were, and today is settled again.
@@ -310,6 +362,8 @@ router.delete('/:id', authenticate, requireRole('admin', 'manager'), async (req,
     const row = await RestDayHistory.findById(req.params.id);
     if (!row) return res.status(404).json({ message: 'Not found' });
     const today = toDateKey(new Date());
+    // A back-dated correction's rows go only with the correction (its undo).
+    if (row.source === 'correction') return res.status(400).json({ message: 'ແຖວນີ້ມາຈາກການແກ້ຍ້ອນຫຼັງ — ຍົກເລີກໄດ້ທີ່ການແກ້ຍ້ອນຫຼັງ' });
     if (row.effectiveDate === today && row.source !== 'position-swap' && toDateKey(row.createdAt) === today) {
       await removeRestDayChange(row);
       // Today started on what this change changed from (restDaysThisMorning).

@@ -66,15 +66,17 @@ export function groupRestRowsByEmployee(rows: RestDayScheduleRow[] | undefined) 
 // Mirrors restDaysThisMorning in server/src/utils/restDaySchedule.js — the rest
 // days someone started today on, before any change HR made today: a change made
 // today for today gives what it changed from; else what's in force today.
+// A back-dated correction's row on today (source 'correction') isn't one either.
+const NOT_MADE_TODAY_SOURCES = ['position-swap', 'correction'];
 export function restDaysThisMorning(todayRow: RestDayScheduleRow | undefined, restNow: number[], todayKey: string): number[] {
-  const madeToday = !!todayRow && todayRow.source !== 'position-swap' && dayjs(todayRow.createdAt).format('YYYY-MM-DD') === todayKey;
+  const madeToday = !!todayRow && !NOT_MADE_TODAY_SOURCES.includes(todayRow.source ?? '') && dayjs(todayRow.createdAt).format('YYYY-MM-DD') === todayKey;
   return madeToday ? todayRow.previousRestDay ?? [] : restNow;
 }
 
 // A change HR made today that started today, which can still be taken back
 // today (DELETE /rest-day-history/:id) — one not in effect yet always can.
 export const takenBackToday = (r: RestDayHistory, todayKey: string) =>
-  r.effectiveDate === todayKey && r.source !== 'position-swap' && dayjs(r.createdAt).format('YYYY-MM-DD') === todayKey;
+  r.effectiveDate === todayKey && !NOT_MADE_TODAY_SOURCES.includes(r.source ?? '') && dayjs(r.createdAt).format('YYYY-MM-DD') === todayKey;
 
 // What saving `next` from today does to today, as settleToday in
 // server/src/utils/restDaySchedule.js does it — today keeps what it was this

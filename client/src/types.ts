@@ -32,7 +32,7 @@ export interface RestDayHistory {
   previousRestDay: number[]; // 0 = Sunday .. 6 = Saturday, [] = had none set before
   newRestDay: number[]; // [] = cleared to none
   effectiveDate?: string; // YYYY-MM-DD — first day newRestDay applies
-  source?: string; // 'manual' | 'position-swap' | 'migration'
+  source?: string; // 'manual' | 'plan' | 'position-swap' | 'correction' (ແກ້ຍ້ອນຫຼັງ) | 'migration'
   appliedAt?: string | null; // null while still waiting for effectiveDate
   changedBy?: Employee | string;
   changedByEmail?: string; // fallback identity when changedBy has no linked Employee (e.g. a pure admin account)
@@ -694,6 +694,90 @@ export interface DataQualityPerson {
   status: Employee['status'];
   department?: { _id: string; name: string } | null;
   position?: { _id: string; name: string } | null;
+}
+
+// ວັນພັກອາດບໍ່ຖືກ on the dashboard (GET /dashboard/rest-day-alerts, the
+// server's utils/restDayAlerts.js): a weekday (0 = Sunday) seen the last
+// `weeks` weeks in a row, since `since`.
+export interface RestDayAlertStreak {
+  day: number;
+  weeks: number;
+  since: string;
+}
+export interface RestDayAlert {
+  employee: Employee;
+  // The rest days on file today.
+  restNow: number[];
+  // Came in on a rest day on file, the same weekday, week after week.
+  workedOnRest: RestDayAlertStreak[];
+  // Marked ຂາດ by the nightly sweep on the same weekday, week after week.
+  absentSameDay: RestDayAlertStreak[];
+  // The next rest-day change waiting to take effect, if HR has made one.
+  planned: { effectiveDate: string; newRestDay: number[] } | null;
+  // Both signs at once — the clearest.
+  strong: boolean;
+}
+
+// ແກ້ວັນພັກຍ້ອນຫຼັງ (server: utils/restDayCorrection.js), admin only.
+// What happens to one day whose being a rest day changes:
+//  removeAbsent — becomes a rest day: the sweep's ຂາດ goes;
+//  keepPunished — becomes a rest day, but a ຂາດ HR set as a punishment stays;
+//  workedOnRest — becomes a rest day that was scanned: counts as a rest day worked;
+//  rest         — becomes a rest day, nothing on file;
+//  workDay      — stops being a rest day, scanned: a day worked;
+//  unscanned    — stops being a rest day, not scanned: the admin picks ຂາດ or ພັກ;
+//  alreadyAbsent / other — something already on file decides it;
+//  override / leave — a one-off for the day, or a leave, decides it.
+export type RestDayCorrectionAction =
+  | 'removeAbsent'
+  | 'keepPunished'
+  | 'workedOnRest'
+  | 'rest'
+  | 'workDay'
+  | 'unscanned'
+  | 'alreadyAbsent'
+  | 'other'
+  | 'override'
+  | 'leave';
+export interface RestDayCorrectionPreview {
+  employee: { _id: string; employeeCode: string; firstName: string; lastName: string };
+  from: string; // clamped to the hire date
+  to: string;
+  restDays: number[];
+  // What the history said for the range before, in runs.
+  before: { from: string; to: string; restDays: number[] }[];
+  // Changes on file inside the range that the correction replaces.
+  replaced: { _id: string; effectiveDate: string; newRestDay: number[]; source?: string }[];
+  days: { date: string; toRest: boolean; action: RestDayCorrectionAction; status: string | null }[];
+  counts: {
+    toRest: number;
+    toWork: number;
+    absencesRemoved: number;
+    punishedKept: number;
+    workedOnRest: number;
+    workDays: number;
+    unscanned: number;
+    leaveDays: number;
+    overrideDays: number;
+  };
+  needsChoice: boolean;
+  leavesAffected: number;
+  unchanged: boolean;
+}
+export interface RestDayCorrectionRecord {
+  _id: string;
+  employee: { _id: string; employeeCode: string; firstName: string; lastName: string } | string;
+  from: string;
+  to: string;
+  restDays: number[];
+  reason: string;
+  unscannedChoice: 'absent' | 'rest' | null;
+  summary?: RestDayCorrectionPreview['counts'];
+  leavesRecalculated?: number;
+  changedByEmail?: string;
+  undoneAt?: string | null;
+  undoneByEmail?: string;
+  createdAt: string;
 }
 
 // An employee's photo evidence for one shift (their app at /me) — one for

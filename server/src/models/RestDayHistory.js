@@ -24,8 +24,9 @@ const restDayHistorySchema = new mongoose.Schema(
     effectiveDate: { type: String, trim: true },
     // 'manual' (the 📅 dialog on ວາງແຜນວັນພັກ / the employee record), 'plan'
     // (a week's moves on ວາງແຜນວັນພັກ),
-    // 'position-swap', or 'migration' for rows recorded before
-    // effectiveDate existed.
+    // 'position-swap', 'correction' (ແກ້ວັນພັກຍ້ອນຫຼັງ — an admin's fix of days
+    // already past, utils/restDayCorrection.js; undone only as a whole), or
+    // 'migration' for rows recorded before effectiveDate existed.
     source: { type: String, trim: true },
     // When Employee.defaultRestDay was switched to newRestDay — null while
     // the change is still waiting for its effectiveDate.
