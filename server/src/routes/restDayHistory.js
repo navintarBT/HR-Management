@@ -27,7 +27,7 @@ const {
 const { recomputeLeavesAfterRestChange } = require('../utils/leaveDeduction');
 const { toDateKey } = require('../utils/attendanceProcessor');
 const RestDayCorrection = require('../models/RestDayCorrection');
-const { previewCorrection, applyCorrection, undoCorrection } = require('../utils/restDayCorrection');
+const { previewCorrection, applyCorrection, undoCorrection, previewBackdatedDays, applyBackdatedChange } = require('../utils/restDayCorrection');
 
 const router = express.Router();
 // How far ahead a queued shift on a new rest day is still worth warning about.
@@ -110,23 +110,34 @@ const changeSummary = (row) => ({ _id: row._id, effectiveDate: row.effectiveDate
 // how many leaves would be worked out again. Starting today, `startsToday`
 // says what today is so far (settleToday): the rest days it started on and
 // those in force now, and whether it has a record yet (a scan, mostly).
+//
+// A start date already past (ຍ້າຍວັນພັກຍ້ອນຫຼັງ, from 24/12/2026): the change
+// covers today too, so `startsToday` is there as for one starting today;
+// `replaces` is every change from that date to today; and `past` says what the
+// days from it to yesterday become (restDayCorrection.js).
 async function planChange(employee, requestedRestDays, requestedDate, now = new Date()) {
   const today = toDateKey(now);
   const restDays = await resolveRestDayForEmployee(employee, employee.position, requestedRestDays ?? []);
-  const { effectiveDate, reason } = startOfChange(requestedDate, now);
+  const { effectiveDate, reason } = startOfChange(requestedDate, now, { allowPast: true });
   const dayBefore = addDays(effectiveDate, -1);
-  const fromToday = effectiveDate === today;
-  const [schedules, sameDate, pending, queuedShifts, leavesAffected, recordedToday] = await Promise.all([
-    loadRestDaySchedules([employee._id], dayBefore, dayBefore),
-    RestDayHistory.findOne({ employee: employee._id, effectiveDate }).sort({ createdAt: -1 }).lean(),
+  const backdated = effectiveDate < today;
+  const fromToday = effectiveDate <= today;
+  // Queued shifts that would bring them in on a new rest day: only days to come.
+  const conflictFrom = backdated ? today : effectiveDate;
+  const [schedules, sameDate, replaced, pending, queuedShifts, leavesAffected, recordedToday] = await Promise.all([
+    loadRestDaySchedules([employee._id], dayBefore, today > dayBefore ? today : dayBefore),
+    RestDayHistory.findOne({ employee: employee._id, effectiveDate: fromToday ? today : effectiveDate }).sort({ createdAt: -1 }).lean(),
+    backdated ? RestDayHistory.find({ employee: employee._id, effectiveDate: { $gte: effectiveDate, $lte: today } }).sort({ effectiveDate: 1 }).lean() : [],
     RestDayHistory.find({ employee: employee._id, effectiveDate: { $gt: today, $ne: effectiveDate } }).sort({ effectiveDate: 1 }).lean(),
-    Shift.find({ employee: employee._id, date: { $gte: effectiveDate, $lte: horizonOf(effectiveDate) }, status: 'scheduled' }, 'date startTime endTime').lean(),
+    Shift.find({ employee: employee._id, date: { $gte: conflictFrom, $lte: horizonOf(conflictFrom) }, status: 'scheduled' }, 'date startTime endTime').lean(),
     Leave.countDocuments({ employee: employee._id, status: { $in: ['pending', 'approved'] }, endDate: { $gte: new Date(`${effectiveDate}T00:00:00`) } }),
     fromToday ? AttendanceDaily.exists({ employee: employee._id, date: today }) : null,
   ]);
-  const before = restDaysOn(schedules.get(String(employee._id)), employee.defaultRestDay, dayBefore);
-  // The change dated today, if any, is what's in force today.
-  const restNow = sameDate ? sameDate.newRestDay : before;
+  const rows = schedules.get(String(employee._id));
+  const before = restDaysOn(rows, employee.defaultRestDay, dayBefore);
+  // What's in force today: the change dated today, if any.
+  const restNow = backdated ? restDaysOn(rows, employee.defaultRestDay, today) : sameDate ? sameDate.newRestDay : before;
+  const past = backdated ? await previewBackdatedDays({ employeeId: employee._id, from: effectiveDate, restDays }, now) : null;
   return {
     restDays,
     redirected: !sameRestDays(restDays, requestedRestDays ?? []),
@@ -134,13 +145,15 @@ async function planChange(employee, requestedRestDays, requestedDate, now = new 
     reason,
     defaultStart: nextMondayAfter(today),
     before,
-    unchanged: sameRestDays(before, restDays),
-    replaces: sameDate ? [changeSummary(sameDate)] : [],
+    unchanged: backdated ? past.unchanged && sameRestDays(restNow, restDays) && !replaced.some((r) => r.effectiveDate === today) : sameRestDays(before, restDays),
+    replaces: backdated ? replaced.map(changeSummary) : sameDate ? [changeSummary(sameDate)] : [],
     pending: pending.map(changeSummary),
     conflicts: conflictsOn(queuedShifts, restDays),
     leavesAffected,
     recalcFrom: effectiveDate,
     startsToday: fromToday ? { restThisMorning: restDaysThisMorning(sameDate, restNow, today), restNow, recorded: !!recordedToday } : null,
+    backdated,
+    past,
   };
 }
 
@@ -155,15 +168,36 @@ router.post('/preview', authenticate, requireRole('admin', 'manager'), async (re
 });
 
 // Changes someone's recurring rest day from the day asked for — today or any
-// later day (or startOfChange's default, next Monday) — never an earlier one,
-// so the past is never rewritten (restDaySchedule.js). One starting today
+// later day (or startOfChange's default, next Monday). One starting today
 // settles today too (settleToday). A waiting change on that same day is
 // replaced; waiting ones on other days stay. Their leaves from that day on
-// are worked out again.
+// are worked out again. From 24/12/2026 the day may also be one already past
+// (ຍ້າຍວັນພັກຍ້ອນຫຼັງ): those days are put right too — the sweep's ຂາດ off
+// the days that become rest days, and for former rest days with no scan the
+// choice sent (`unscannedChoice`: 'absent' | 'rest') — and the change carries
+// on from today (restDayCorrection.js applyBackdatedChange).
 router.post('/', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
   try {
     const employee = await loadEmployeeForChange(req.body.employee);
     const plan = await planChange(employee, req.body.restDays, req.body.effectiveDate);
+    if (plan.backdated) {
+      if (plan.unchanged) throw badRequest('ບໍ່ມີຫຍັງປ່ຽນ — ວັນພັກເປັນແບບນີ້ຢູ່ແລ້ວ');
+      const done = await applyBackdatedChange({
+        employeeId: employee._id,
+        from: plan.effectiveDate,
+        restDays: plan.restDays,
+        unscannedChoice: req.body.unscannedChoice,
+        reason: req.body.reason,
+        user: req.user,
+      });
+      return res.status(201).json({
+        ...plan,
+        correction: { _id: done.correction._id },
+        counts: done.counts,
+        leavesRecalculated: done.leavesRecalculated,
+        keptOffToday: done.keptOffToday,
+      });
+    }
     const row = await recordRestDayChange({
       employeeId: employee._id,
       newRestDay: plan.restDays,
@@ -325,7 +359,9 @@ router.post('/corrections', authenticate, requireRole('admin'), async (req, res,
   }
 });
 
-router.get('/corrections', authenticate, requireRole('admin'), async (req, res, next) => {
+// The list (and taking back a back-dated move the same day) is open to a
+// manager too: they move rest days from 📅, past start dates included.
+router.get('/corrections', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
   try {
     const query = {};
     if (req.query.employee) {
@@ -343,10 +379,12 @@ router.get('/corrections', authenticate, requireRole('admin'), async (req, res, 
   }
 });
 
-router.post('/corrections/:id/undo', authenticate, requireRole('admin'), async (req, res, next) => {
+router.post('/corrections/:id/undo', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: 'Not found' });
-    const { correction, notRestored, leavesRecalculated } = await undoCorrection(req.params.id, req.user);
+    const { correction, notRestored, leavesRecalculated } = await undoCorrection(req.params.id, req.user, new Date(), {
+      onlyOnward: req.user.role !== 'admin',
+    });
     res.json({ id: correction._id, undoneAt: correction.undoneAt, notRestored, leavesRecalculated });
   } catch (err) {
     if (err.status) return res.status(err.status).json({ message: err.message });

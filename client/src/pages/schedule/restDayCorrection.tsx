@@ -14,7 +14,7 @@ import { WEEKDAY_OPTIONS } from '../../utils/weekdays';
 // (server/src/utils/restDayCorrection.js); here it's shown before saving, and
 // a correction can be undone as a whole.
 
-type Choice = 'absent' | 'rest';
+export type Choice = 'absent' | 'rest';
 
 // Monday first, the way the week is counted for rest days.
 const restDaysLabel = (days: number[] | undefined) =>
@@ -44,6 +44,65 @@ const ACTION_TEXT: Record<RestDayCorrectionAction, string> = {
 const CHOICE_TEXT: Record<Choice, string> = {
   absent: 'ລົງເປັນ ຂາດ',
   rest: 'ໃຫ້ເປັນມື້ພັກ (ພັກ)',
+};
+
+// What the past days become, for the 🛠 correction and a back-dated move in 📅
+// alike: what's on file now, the counts, day by day, and — for former rest
+// days with no scan — the ຂາດ / ພັກ choice.
+export const CorrectionDaysPreview: React.FC<{
+  plan: RestDayCorrectionPreview;
+  choice: Choice | null;
+  onChoice: (c: Choice) => void;
+}> = ({ plan, choice, onChoice }) => {
+  const dayText = (d: RestDayCorrectionPreview['days'][number]) =>
+    d.action === 'unscanned' ? `${ACTION_TEXT.unscanned} — ${choice ? CHOICE_TEXT[choice] : 'ເລືອກດ້ານລຸ່ມ'}` : ACTION_TEXT[d.action];
+  return (
+    <Space direction="vertical" size={6} style={{ width: '100%' }}>
+      <Typography.Text type="secondary">
+        ໃນລະບົບຕອນນີ້: {plan.before.map((s) => `${dayRange(s.from, s.to)}: ${restDaysLabel(s.restDays)}`).join(' · ')}
+      </Typography.Text>
+      <Space size={[6, 6]} wrap>
+        <Tag color="green">ກາຍເປັນມື້ພັກ {plan.counts.toRest} ມື້</Tag>
+        <Tag color="blue">ກາຍເປັນມື້ເຮັດວຽກ {plan.counts.toWork} ມື້</Tag>
+        {plan.counts.absencesRemoved > 0 && <Tag color="red">ລຶບ ຂາດ {plan.counts.absencesRemoved} ມື້</Tag>}
+        {plan.counts.punishedKept > 0 && <Tag color="orange">ຂາດ ທີ່ລົງໂທດໄວ້ ຍັງຢູ່ {plan.counts.punishedKept} ມື້</Tag>}
+        {plan.counts.unscanned > 0 && <Tag color="gold">ວັນພັກເກົ່າທີ່ບໍ່ມີສະແກນ {plan.counts.unscanned} ມື້</Tag>}
+      </Space>
+      {plan.days.length > 0 && (
+        <Table
+          className="rest-correction-days-table"
+          size="small"
+          rowKey="date"
+          pagination={false}
+          scroll={{ y: 240 }}
+          dataSource={plan.days}
+          columns={[
+            { title: 'ວັນທີ', dataIndex: 'date', width: 150, render: (d: string) => dayjs(d).format('dddd DD/MM/YYYY') },
+            {
+              title: 'ກາຍເປັນ',
+              dataIndex: 'toRest',
+              width: 110,
+              render: (r: boolean) => (r ? <Tag color="green">ມື້ພັກ</Tag> : <Tag color="blue">ມື້ເຮັດວຽກ</Tag>),
+            },
+            { title: 'ຈະເປັນແນວໃດ', key: 'action', render: (_: unknown, d: RestDayCorrectionPreview['days'][number]) => dayText(d) },
+          ]}
+        />
+      )}
+      {plan.needsChoice && (
+        <Alert
+          type="warning"
+          showIcon
+          message={`ວັນພັກເກົ່າ ${plan.counts.unscanned} ມື້ ທີ່ບໍ່ມີສະແກນ — ຈະໃຫ້ເປັນຫຍັງ?`}
+          description={
+            <Radio.Group className="rest-correction-choice" value={choice} onChange={(e) => onChoice(e.target.value)}>
+              <Radio value="absent">{CHOICE_TEXT.absent}</Radio>
+              <Radio value="rest">{CHOICE_TEXT.rest}</Radio>
+            </Radio.Group>
+          }
+        />
+      )}
+    </Space>
+  );
 };
 
 export const RestDayCorrectionDialog: React.FC<{ employee: Employee | null; onClose: () => void; onSaved: () => void }> = ({
@@ -174,9 +233,6 @@ export const RestDayCorrectionDialog: React.FC<{ employee: Employee | null; onCl
     }
   };
 
-  const dayText = (d: RestDayCorrectionPreview['days'][number]) =>
-    d.action === 'unscanned' ? `${ACTION_TEXT.unscanned} — ${choice ? CHOICE_TEXT[choice] : 'ເລືອກດ້ານລຸ່ມ'}` : ACTION_TEXT[d.action];
-
   return (
     <Modal
       title={employee ? `ແກ້ວັນພັກຍ້ອນຫຼັງ — ${employee.employeeCode} ${employee.firstName} ${employee.lastName}` : ''}
@@ -233,10 +289,6 @@ export const RestDayCorrectionDialog: React.FC<{ employee: Employee | null; onCl
                   <Typography.Text strong>{dayRange(plan.from, plan.to)}</Typography.Text>
                   {from && plan.from !== from ? ` (ເລີ່ມແຕ່ວັນເລີ່ມວຽກ)` : ''}
                 </div>
-                <Typography.Text type="secondary">
-                  ໃນລະບົບຕອນນີ້:{' '}
-                  {plan.before.map((s) => `${dayRange(s.from, s.to)}: ${restDaysLabel(s.restDays)}`).join(' · ')}
-                </Typography.Text>
                 {plan.replaced.length > 0 && (
                   <Typography.Text type="warning">
                     ແທນການປ່ຽນວັນພັກທີ່ມີໃນຊ່ວງນີ້:{' '}
@@ -246,51 +298,7 @@ export const RestDayCorrectionDialog: React.FC<{ employee: Employee | null; onCl
                 {plan.unchanged ? (
                   <Typography.Text type="secondary">ບໍ່ມີຫຍັງປ່ຽນ — ວັນພັກໃນຊ່ວງນີ້ເປັນແບບນີ້ຢູ່ແລ້ວ</Typography.Text>
                 ) : (
-                  <>
-                    <Space size={[6, 6]} wrap>
-                      <Tag color="green">ກາຍເປັນມື້ພັກ {plan.counts.toRest} ມື້</Tag>
-                      <Tag color="blue">ກາຍເປັນມື້ເຮັດວຽກ {plan.counts.toWork} ມື້</Tag>
-                      {plan.counts.absencesRemoved > 0 && <Tag color="red">ລຶບ ຂາດ {plan.counts.absencesRemoved} ມື້</Tag>}
-                      {plan.counts.punishedKept > 0 && <Tag color="orange">ຂາດ ທີ່ລົງໂທດໄວ້ ຍັງຢູ່ {plan.counts.punishedKept} ມື້</Tag>}
-                      {plan.counts.unscanned > 0 && <Tag color="gold">ວັນພັກເກົ່າທີ່ບໍ່ມີສະແກນ {plan.counts.unscanned} ມື້</Tag>}
-                    </Space>
-                    {plan.days.length > 0 && (
-                      <Table
-                        className="rest-correction-days-table"
-                        size="small"
-                        rowKey="date"
-                        pagination={false}
-                        scroll={{ y: 240 }}
-                        dataSource={plan.days}
-                        columns={[
-                          { title: 'ວັນທີ', dataIndex: 'date', width: 150, render: (d: string) => dayjs(d).format('dddd DD/MM/YYYY') },
-                          {
-                            title: 'ກາຍເປັນ',
-                            dataIndex: 'toRest',
-                            width: 110,
-                            render: (r: boolean) => (r ? <Tag color="green">ມື້ພັກ</Tag> : <Tag color="blue">ມື້ເຮັດວຽກ</Tag>),
-                          },
-                          { title: 'ຈະເປັນແນວໃດ', key: 'action', render: (_: unknown, d: RestDayCorrectionPreview['days'][number]) => dayText(d) },
-                        ]}
-                      />
-                    )}
-                    {plan.needsChoice && (
-                      <Alert
-                        type="warning"
-                        showIcon
-                        message={`ວັນພັກເກົ່າ ${plan.counts.unscanned} ມື້ ທີ່ບໍ່ມີສະແກນ — ຈະໃຫ້ເປັນຫຍັງ?`}
-                        description={
-                          <Radio.Group className="rest-correction-choice" value={choice} onChange={(e) => setChoice(e.target.value)}>
-                            <Radio value="absent">{CHOICE_TEXT.absent}</Radio>
-                            <Radio value="rest">{CHOICE_TEXT.rest}</Radio>
-                          </Radio.Group>
-                        }
-                      />
-                    )}
-                    {plan.leavesAffected > 0 && (
-                      <Typography.Text type="secondary">ໃບລາ {plan.leavesAffected} ໃບ ຈະຖືກຄິດມື້ລາໃໝ່ຕາມວັນພັກທີ່ແກ້</Typography.Text>
-                    )}
-                  </>
+                  <CorrectionDaysPreview plan={plan} choice={choice} onChoice={setChoice} />
                 )}
               </Space>
             )}

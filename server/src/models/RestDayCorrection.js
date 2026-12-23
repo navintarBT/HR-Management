@@ -22,6 +22,15 @@ const restDayCorrectionSchema = new mongoose.Schema(
     // The row already on the day after the range, kept but relinked (its
     // previousRestDay changed) — as it was, it's in removedRows too.
     relinkedRow: { type: mongoose.Schema.Types.ObjectId, default: null },
+    // A rest-day move with a past start date from the 📅 dialog (ຍ້າຍວັນພັກ
+    // ຍ້ອນຫຼັງ, asked for 2026-12-24): "from `from` on" — the past days as a
+    // correction up to `to` (yesterday), and the change carried on from today.
+    // Rows it changed (originals in removedRows) and what today began on, for
+    // undo — the same day only.
+    onward: { type: Boolean, default: false },
+    touchedRows: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+    morningRest: { type: [{ type: Number, min: 0, max: 6 }], default: undefined },
+    keptOffToday: { type: Boolean, default: false },
     // The sweep's ຂາດ it took off the days that became rest days (as they were).
     removedAbsences: { type: [mongoose.Schema.Types.Mixed], default: [] },
     // Former rest days with no scan, now work days: the ຂາດ it marked

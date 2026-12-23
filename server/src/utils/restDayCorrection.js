@@ -12,6 +12,10 @@ const {
   weekdayOf,
   isRealDateKey,
   badRequest,
+  recordRestDayChange,
+  restDaysThisMorning,
+  settleToday,
+  refreshCurrentRestDay,
 } = require('./restDaySchedule');
 const { toDateKey, markAbsent } = require('./attendanceProcessor');
 const { recomputeLeavesAfterRestChange } = require('./leaveDeduction');
@@ -39,6 +43,11 @@ const { recomputeLeavesAfterRestChange } = require('./leaveDeduction');
 // stay judged (keep-scan-judgement): only what's on file about the days off
 // changes. Each correction is kept (models/RestDayCorrection.js) and can be
 // undone as a whole.
+//
+// ຍ້າຍວັນພັກຍ້ອນຫຼັງ (asked for 2026-12-24: "rests Friday now; from the 14th
+// make it Monday") — the 📅 dialog with a start date already past: the days
+// from it to yesterday are put right as above, and the change carries on from
+// today as a change starting today does (applyBackdatedChange below).
 
 const SOURCE = 'correction';
 const MAX_DAYS = 400;
@@ -187,18 +196,13 @@ async function previewCorrection(body, now = new Date()) {
   return shown;
 }
 
-async function applyCorrection(body, user, now = new Date()) {
-  const request = readRequest(body, now);
-  const plan = await planCorrection(request, now);
-  if (plan.unchanged) throw badRequest('ບໍ່ມີຫຍັງປ່ຽນ — ວັນພັກໃນຊ່ວງນີ້ເປັນແບບນີ້ຢູ່ແລ້ວ');
-  if (plan.needsChoice && !request.unscannedChoice) throw badRequest('ເລືອກກ່ອນວ່າວັນພັກເກົ່າທີ່ບໍ່ໄດ້ມາ ຈະໃຫ້ເປັນ ຂາດ ຫຼື ມື້ພັກ');
-  if (!request.reason) throw badRequest('ໃສ່ເຫດຜົນທີ່ແກ້');
+// Carries out a plan's history and days (the save of a correction, and the
+// past part of a back-dated move): the history rows, the sweep's ຂາດ off the
+// days that became rest days, and the admin's choice on former rest days with
+// no scan.
+async function carryOut(plan, request, who, now) {
   const { employeeId } = request;
-  const changedBy = user?.employeeId?._id ?? user?.employeeId ?? undefined;
-  const changedByEmail = user?.email;
   const { timeline } = plan;
-
-  // The history first: rows out, the end row relinked, new rows in.
   const removedIds = timeline.removed.map((r) => r._id);
   if (removedIds.length) await RestDayHistory.deleteMany({ _id: { $in: removedIds } });
   if (timeline.relinked) await RestDayHistory.updateOne({ _id: timeline.relinked._id }, { previousRestDay: timeline.relinked.previousRestDay });
@@ -210,12 +214,10 @@ async function applyCorrection(body, user, now = new Date()) {
       effectiveDate: r.effectiveDate,
       source: SOURCE,
       appliedAt: now,
-      changedBy,
-      changedByEmail,
+      ...who,
     }))
   );
 
-  // The days.
   const absentIds = plan.days.filter((d) => d.action === 'removeAbsent').map((d) => d.dailyId);
   const removedAbsences = absentIds.length ? await AttendanceDaily.find({ _id: { $in: absentIds } }).lean() : [];
   if (absentIds.length) await AttendanceDaily.deleteMany({ _id: { $in: absentIds }, status: 'absent' });
@@ -232,10 +234,24 @@ async function applyCorrection(body, user, now = new Date()) {
       restShifts.push(doc._id);
     }
   }
-  const leavesRecalculated = await recomputeLeavesAfterRestChange(employeeId, plan.from, now);
+  return { created, removedAbsences, markedAbsent, restShifts };
+}
+
+const whoOf = (user) => ({ changedBy: user?.employeeId?._id ?? user?.employeeId ?? undefined, changedByEmail: user?.email });
+
+async function applyCorrection(body, user, now = new Date()) {
+  const request = readRequest(body, now);
+  const plan = await planCorrection(request, now);
+  if (plan.unchanged) throw badRequest('ບໍ່ມີຫຍັງປ່ຽນ — ວັນພັກໃນຊ່ວງນີ້ເປັນແບບນີ້ຢູ່ແລ້ວ');
+  if (plan.needsChoice && !request.unscannedChoice) throw badRequest('ເລືອກກ່ອນວ່າວັນພັກເກົ່າທີ່ບໍ່ໄດ້ມາ ຈະໃຫ້ເປັນ ຂາດ ຫຼື ມື້ພັກ');
+  if (!request.reason) throw badRequest('ໃສ່ເຫດຜົນທີ່ແກ້');
+  const who = whoOf(user);
+  const { timeline } = plan;
+  const { created, removedAbsences, markedAbsent, restShifts } = await carryOut(plan, request, who, now);
+  const leavesRecalculated = await recomputeLeavesAfterRestChange(request.employeeId, plan.from, now);
 
   const correction = await RestDayCorrection.create({
-    employee: employeeId,
+    employee: request.employeeId,
     from: plan.from,
     to: plan.to,
     restDays: request.restDays,
@@ -249,39 +265,123 @@ async function applyCorrection(body, user, now = new Date()) {
     restShifts,
     summary: plan.counts,
     leavesRecalculated,
-    changedBy,
-    changedByEmail,
+    ...who,
   });
   return { correction, counts: plan.counts, leavesRecalculated };
 }
 
-async function undoCorrection(id, user, now = new Date()) {
+// ---- ຍ້າຍວັນພັກຍ້ອນຫຼັງ: the 📅 dialog with a start date already past.
+
+// What the days from `from` to yesterday would become — the dialog's preview of
+// a back-dated move (the change from today on is the dialog's usual preview).
+async function previewBackdatedDays({ employeeId, from, restDays }, now = new Date()) {
+  const today = toDateKey(now);
+  const request = readRequest({ employee: employeeId, from, to: addDays(today, -1), restDays }, now);
+  const { timeline, ...shown } = await planCorrection(request, now);
+  shown.days = shown.days.map(({ dailyId, ...d }) => d);
+  return shown;
+}
+
+// "From `from` (already past) on, rest on `restDays`": the days up to
+// yesterday put right as a correction, then the change from today on as the
+// 📅 dialog saves one starting today (recordRestDayChange, settleToday) — the
+// row the correction put on today to take back the old rest day goes again, so
+// what's left is one change dated `from`. A waiting change after today stays,
+// now changing from `restDays`. Kept as one RestDayCorrection (onward), undone
+// as a whole the same day.
+async function applyBackdatedChange({ employeeId, from, restDays, unscannedChoice, reason, user, now = new Date() }) {
+  const today = toDateKey(now);
+  const request = readRequest(
+    { employee: employeeId, from, to: addDays(today, -1), restDays, unscannedChoice, reason: reason || `ຍ້າຍວັນພັກຍ້ອນຫຼັງ ແຕ່ ${from}` },
+    now
+  );
+  const employee = await Employee.findById(employeeId, 'defaultRestDay').lean();
+  const before = await RestDayHistory.find({ employee: employeeId }).lean();
+  // What today began on, before anything here changes it (as POST / reads it).
+  const todayRows = before.filter((r) => r.effectiveDate === today).sort((a, b) => b.createdAt - a.createdAt);
+  const restNow = restDaysOn(before, employee?.defaultRestDay, today);
+  const morningRest = restDaysThisMorning(todayRows[0], restNow, today);
+
+  const plan = await planCorrection(request, now);
+  const changesToday = !sameRestDays(restNow, request.restDays) || todayRows.length > 0;
+  if (plan.unchanged && !changesToday) throw badRequest('ບໍ່ມີຫຍັງປ່ຽນ — ວັນພັກເປັນແບບນີ້ຢູ່ແລ້ວ');
+  if (plan.needsChoice && !request.unscannedChoice) throw badRequest('ເລືອກກ່ອນວ່າວັນພັກເກົ່າທີ່ບໍ່ໄດ້ມາ ຈະໃຫ້ເປັນ ຂາດ ຫຼື ມື້ພັກ');
+  const who = whoOf(user);
+  const { removedAbsences, markedAbsent, restShifts } = await carryOut(plan, request, who, now);
+  await recordRestDayChange({ employeeId, newRestDay: request.restDays, effectiveDate: today, source: SOURCE, ...who, now });
+  const keptOffToday = await settleToday({ employeeId, morningRest, now });
+  const leavesRecalculated = await recomputeLeavesAfterRestChange(employeeId, plan.from, now);
+
+  // What the history was and is now, for undo: rows gone or changed (as they
+  // were), rows new, rows changed.
+  const after = await RestDayHistory.find({ employee: employeeId }).lean();
+  const beforeById = new Map(before.map((r) => [String(r._id), r]));
+  const afterById = new Map(after.map((r) => [String(r._id), r]));
+  const differs = (a, b) =>
+    a.effectiveDate !== b.effectiveDate || !sameRestDays(a.previousRestDay, b.previousRestDay) || !sameRestDays(a.newRestDay, b.newRestDay) || a.source !== b.source;
+  const touched = after.filter((r) => beforeById.has(String(r._id)) && differs(beforeById.get(String(r._id)), r));
+  const correction = await RestDayCorrection.create({
+    employee: employeeId,
+    from: plan.from,
+    to: request.to,
+    restDays: request.restDays,
+    reason: request.reason,
+    unscannedChoice: plan.needsChoice ? request.unscannedChoice : null,
+    onward: true,
+    removedRows: before.filter((r) => !afterById.has(String(r._id)) || touched.some((x) => String(x._id) === String(r._id))),
+    createdRows: after.filter((r) => !beforeById.has(String(r._id))).map((r) => r._id),
+    touchedRows: touched.map((r) => r._id),
+    morningRest,
+    keptOffToday,
+    removedAbsences,
+    markedAbsent,
+    restShifts,
+    summary: plan.counts,
+    leavesRecalculated,
+    ...who,
+  });
+  return { correction, counts: plan.counts, leavesRecalculated, keptOffToday };
+}
+
+// `onlyOnward`: a manager takes back a back-dated move from 📅, not an
+// admin's correction (🛠).
+async function undoCorrection(id, user, now = new Date(), { onlyOnward = false } = {}) {
   const correction = await RestDayCorrection.findById(id);
   if (!correction) {
     const err = new Error('Not found');
     err.status = 404;
     throw err;
   }
+  if (onlyOnward && !correction.onward) {
+    const err = new Error('ການແກ້ຍ້ອນຫຼັງ (🛠) ຍົກເລີກໄດ້ສະເພາະແອດມິນ');
+    err.status = 403;
+    throw err;
+  }
   if (correction.undoneAt) throw badRequest('ຍົກເລີກໄປແລ້ວ');
+  const today = toDateKey(now);
+  // A back-dated move reaches today and on: the days lived since under it
+  // aren't put back, so it's taken back only the day it was made.
+  if (correction.onward && toDateKey(correction.createdAt) !== today) {
+    throw badRequest('ການຍ້າຍວັນພັກຍ້ອນຫຼັງ ຍົກເລີກໄດ້ສະເພາະມື້ທີ່ເຮັດ — ຕອນນີ້ໃຫ້ຍ້າຍວັນພັກໃໝ່ແທນ');
+  }
   const changedSince = () => badRequest('ມີການປ່ຽນວັນພັກໃນຊ່ວງນີ້ຫຼັງຈາກແກ້ — ຍົກເລີກອັດຕະໂນມັດບໍ່ໄດ້');
   const later = await RestDayCorrection.exists({ employee: correction.employee, undoneAt: null, createdAt: { $gt: correction.createdAt } });
   if (later) throw badRequest('ມີການແກ້ຍ້ອນຫຼັງຂອງຄົນນີ້ທີ່ເຮັດຫຼັງຈາກນີ້ — ຍົກເລີກອັນຫຼ້າສຸດກ່ອນ');
-  const end = addDays(correction.to, 1);
-  const ours = new Set([...correction.createdRows, ...correction.removedRows.map((r) => r._id)].map(String));
-  // Any other row in the range, or one of ours changed since (a change from
-  // today saved over the row the correction put on today), means someone has
-  // built on it — putting it back would undo their change too.
-  const now0 = await RestDayHistory.find({ employee: correction.employee, effectiveDate: { $gte: correction.from, $lte: end } }, '_id updatedAt').lean();
-  if (now0.some((r) => !ours.has(String(r._id)) || (r.updatedAt && r.updatedAt > correction.createdAt))) throw changedSince();
-  // ...and the rows it wrote are all still there (a change from today that
-  // lands back on the rest day it put on today takes that row away).
-  const present = new Set(now0.map((r) => String(r._id)));
-  const wrote = [...correction.createdRows, ...(correction.relinkedRow ? [correction.relinkedRow] : [])].map(String);
-  if (wrote.some((id) => !present.has(id))) throw changedSince();
+  const end = correction.onward ? today : addDays(correction.to, 1);
+  const wrote = [...correction.createdRows, ...(correction.relinkedRow ? [correction.relinkedRow] : []), ...(correction.touchedRows ?? [])].map(String);
+  const ours = new Set([...wrote, ...correction.removedRows.map((r) => String(r._id))]);
+  // Any other row in the range, or one it wrote changed or gone since (a change
+  // from today saved over it), means someone has built on it — putting it back
+  // would undo their change too.
+  const inRange = await RestDayHistory.find({ employee: correction.employee, effectiveDate: { $gte: correction.from, $lte: end } }, '_id updatedAt').lean();
+  if (inRange.some((r) => !ours.has(String(r._id)))) throw changedSince();
+  const written = await RestDayHistory.find({ _id: { $in: wrote } }, '_id updatedAt').lean();
+  if (written.length !== wrote.length || written.some((r) => r.updatedAt && r.updatedAt > correction.createdAt)) throw changedSince();
 
   // History back as it was.
   await RestDayHistory.deleteMany({ _id: { $in: [...ours] } });
   if (correction.removedRows.length) await RestDayHistory.collection.insertMany(correction.removedRows.map((r) => ({ ...r })));
+  await refreshCurrentRestDay(correction.employee, today);
 
   // The days back: the sweep's ຂາດ it took off (unless the day has a record
   // again since), and what it marked on the former rest days.
@@ -299,6 +399,9 @@ async function undoCorrection(id, user, now = new Date()) {
     await AttendanceDaily.deleteMany({ _id: { $in: correction.markedAbsent }, status: 'absent', firstIn: null, lastOut: null });
   }
   if (correction.restShifts.length) await Shift.deleteMany({ _id: { $in: correction.restShifts } });
+  // Today settled again from the same morning, as taking back a change made
+  // today does.
+  if (correction.onward) await settleToday({ employeeId: correction.employee, morningRest: correction.morningRest ?? [], now });
   const leavesRecalculated = await recomputeLeavesAfterRestChange(correction.employee, correction.from, now);
 
   correction.undoneAt = now;
@@ -307,4 +410,13 @@ async function undoCorrection(id, user, now = new Date()) {
   return { correction, notRestored, leavesRecalculated };
 }
 
-module.exports = { previewCorrection, applyCorrection, undoCorrection, correctedTimeline, CORRECTION_REST_NOTE, SOURCE };
+module.exports = {
+  previewCorrection,
+  applyCorrection,
+  undoCorrection,
+  previewBackdatedDays,
+  applyBackdatedChange,
+  correctedTimeline,
+  CORRECTION_REST_NOTE,
+  SOURCE,
+};

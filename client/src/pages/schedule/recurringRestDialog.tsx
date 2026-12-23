@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useGetIdentity, useInvalidate, useNotification } from '@refinedev/core';
-import { Button, DatePicker, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
+import { Button, DatePicker, Input, Modal, Popconfirm, Select, Space, Tag, Typography } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
-import type { Employee, Identity, RestDayChangePlan, RestDayHistory } from '../../types';
+import type { Employee, Identity, RestDayChangePlan, RestDayCorrectionRecord, RestDayHistory } from '../../types';
 import { API_URL, axiosInstance } from '../../providers/axios';
 import { WEEKDAY_OPTIONS } from '../../utils/weekdays';
 import {
@@ -13,10 +13,12 @@ import {
   todayOutcome,
   TODAY_OUTCOME_TEXT,
 } from '../../utils/restDays';
-import { RestDayCorrectionDialog } from './restDayCorrection';
+import { CorrectionDaysPreview, RestDayCorrectionDialog, type Choice } from './restDayCorrection';
 
 // How many changes already in effect the dialog lists, latest first.
 const PAST_SHOWN = 5;
+// How far back a move may start (ຍ້າຍວັນພັກຍ້ອນຫຼັງ) — as the server allows.
+const MAX_DAYS_BACK = 399;
 
 // A row from before effective dates existed took effect the day it was made
 // (as on ປະຫວັດປ່ຽນວັນພັກ).
@@ -46,6 +48,12 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
     if (!next) onClose();
   };
   const todayKey = dayjs().format('YYYY-MM-DD');
+  // The earliest start: their first day, and no further back than the server allows.
+  const earliestStart = (() => {
+    const limit = dayjs().subtract(MAX_DAYS_BACK, 'day').format('YYYY-MM-DD');
+    const hired = recurringRestFor?.hireDate ? dayjs(recurringRestFor.hireDate).format('YYYY-MM-DD') : null;
+    return hired && hired > limit ? hired : limit;
+  })();
   const invalidate = useInvalidate();
   const { open: notify } = useNotification();
   // ແກ້ວັນພັກຍ້ອນຫຼັງ (days already past) is for an admin only.
@@ -55,12 +63,14 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
 
   // A recurring weekly rest day — set once here and it applies to every
   // matching weekday automatically, with no per-day clicking and no Shift
-  // rows. A change starts today or on any later day, any weekday — next Monday
-  // unless another day is picked (agreed 18/12/2026; from 15/11 it had to be a
-  // coming Monday). Days before today are history — listed, never changed. The
-  // server checks that (restDaySchedule.js startOfChange) and settles today for
-  // a change starting today (settleToday); the dialog shows what saving does,
-  // today included, with any change still waiting to take effect, beforehand.
+  // rows. A change starts on any day, any weekday — next Monday unless another
+  // day is picked (agreed 18/12/2026; from 15/11 it had to be a coming Monday).
+  // From 24/12/2026 the day may be one already past (ຍ້າຍວັນພັກຍ້ອນຫຼັງ): the
+  // days from it to yesterday are put right as well (restDayCorrection.js
+  // applyBackdatedChange), shown day by day before saving. The server settles
+  // today for a change covering today (settleToday); the dialog shows what
+  // saving does, today included, with any change still waiting to take effect,
+  // beforehand.
   // Changes not in effect yet, earliest first; null while loading.
   const [waitingRestChanges, setWaitingRestChanges] = useState<RestDayChangePlan['pending'] | null>(null);
   // Changes already in effect, latest first — only to look at.
@@ -74,6 +84,12 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
   const [restPlan, setRestPlan] = useState<{ days: number[]; start: string; plan?: RestDayChangePlan; error?: string } | null>(null);
   const [restReload, setRestReload] = useState(0);
   const [savingRestDay, setSavingRestDay] = useState(false);
+  // A start date already past (ຍ້າຍວັນພັກຍ້ອນຫຼັງ, from 24/12/2026): those days
+  // are put right too — former rest days with no scan become ຂາດ or ພັກ, as
+  // picked here — and a note on why. Today's such move can be taken back today.
+  const [unscannedChoice, setUnscannedChoice] = useState<Choice | null>(null);
+  const [backdatedReason, setBackdatedReason] = useState('');
+  const [corrections, setCorrections] = useState<RestDayCorrectionRecord[]>([]);
 
   // What's set for the start date picked: the waiting change on or before it,
   // else what applies today. The picker starts there, so nothing changes until
@@ -98,6 +114,15 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
     setPastRestChanges([]);
     setRecurringRestDay(null);
     setRestPlan(null);
+    setUnscannedChoice(null);
+    setBackdatedReason('');
+    setCorrections([]);
+    axiosInstance
+      .get<RestDayCorrectionRecord[]>(`${API_URL}/rest-day-history/corrections`, { params: { employee: recurringRestFor._id } })
+      .then(({ data }) => {
+        if (!stale) setCorrections(data);
+      })
+      .catch(() => undefined);
     axiosInstance
       .get<RestDayHistory[]>(`${API_URL}/rest-day-history`, {
         params: { employee: recurringRestFor._id, _sort: 'effectiveDate', _order: 'desc', _start: 0, _end: 30 },
@@ -146,8 +171,11 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
 
   // What saving the picked days from the picked date would do, asked again
   // whenever either changes.
+  // A start already past always asks: the days before today may differ from
+  // what's set now.
+  const pastStart = !!restStart && restStart < todayKey;
   useEffect(() => {
-    if (!recurringRestFor || !recurringRestDay || !restStart || sameDays(recurringRestDay, plannedRestDays)) return;
+    if (!recurringRestFor || !recurringRestDay || !restStart || (!pastStart && sameDays(recurringRestDay, plannedRestDays))) return;
     let stale = false;
     const days = recurringRestDay;
     const start = restStart;
@@ -166,16 +194,19 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
     return () => {
       stale = true;
     };
-  }, [recurringRestFor, recurringRestDay, restStart, plannedRestDays]);
+  }, [recurringRestFor, recurringRestDay, restStart, plannedRestDays, pastStart]);
 
-  const restDayChanged = !!recurringRestDay && !sameDays(recurringRestDay, plannedRestDays);
+  const restDayChanged = !!recurringRestDay && (pastStart || !sameDays(recurringRestDay, plannedRestDays));
   // Only the answer for the days and date picked right now — an older one is
   // still on its way out while the next is asked.
   const currentRestPlan =
     restDayChanged && restPlan && restPlan.start === restStart && sameDays(restPlan.days, recurringRestDay!) ? restPlan : null;
   // A pick that lands on what's already in force that day only cancels the
   // waiting change(s) it replaces — with none, there's nothing to save.
-  const canSaveRestDay = !!currentRestPlan?.plan && !(currentRestPlan.plan.unchanged && !currentRestPlan.plan.replaces.length);
+  const canSaveRestDay =
+    !!currentRestPlan?.plan &&
+    !(currentRestPlan.plan.unchanged && (currentRestPlan.plan.backdated || !currentRestPlan.plan.replaces.length)) &&
+    !(currentRestPlan.plan.backdated && currentRestPlan.plan.past?.needsChoice && !unscannedChoice);
   const shownRestPlan = currentRestPlan?.plan;
   const clearingRestDay = restDayChanged && recurringRestDay!.length === 0;
 
@@ -217,16 +248,25 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
         employee: recurringRestFor._id,
         restDays: recurringRestDay,
         effectiveDate: restStart,
+        ...(pastStart ? { unscannedChoice, reason: backdatedReason.trim() || undefined } : {}),
       });
       const fromToday = data.effectiveDate === todayKey;
       notify?.({
         type: 'success',
-        message: data.unchanged
+        message: data.backdated
+          ? `ບັນທຶກສຳເລັດ — ມີຜົນຍ້ອນຫຼັງແຕ່ ${dayjs(data.effectiveDate).format('DD/MM/YYYY')}`
+          : data.unchanged
           ? fromToday
             ? 'ຍົກເລີກການປ່ຽນທີ່ມີຜົນມື້ນີ້ແລ້ວ — ວັນພັກກັບຄືເກົ່າ'
             : 'ຍົກເລີກການປ່ຽນທີ່ລໍຖ້າແລ້ວ'
           : `ບັນທຶກສຳເລັດ — ມີຜົນແຕ່ ${dayjs(data.effectiveDate).format('DD/MM/YYYY')}${fromToday ? ' (ມື້ນີ້)' : ''}`,
-        description: data.keptOffToday ? TODAY_OUTCOME_TEXT.keptOff : undefined,
+        description:
+          [
+            data.counts?.absencesRemoved ? `ລຶບ ຂາດ ${data.counts.absencesRemoved} ມື້` : '',
+            data.keptOffToday ? TODAY_OUTCOME_TEXT.keptOff : '',
+          ]
+            .filter(Boolean)
+            .join(' · ') || undefined,
       });
       setRecurringRestFor(null);
       afterRestDayChange(data.unchanged ? undefined : data.effectiveDate);
@@ -240,6 +280,26 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
   // A change that hasn't taken effect yet can be cancelled, and one made today
   // that started today can be taken back today (the server settles today
   // again) — any other in effect is changed by picking new days instead.
+  // Today's back-dated move (its row dated where it started) is taken back as
+  // a whole, the same day (restDayCorrection.js undoCorrection).
+  const backdatedMoveOf = (r: RestDayHistory) =>
+    r.source === 'correction'
+      ? corrections.find(
+          (c) => c.onward && !c.undoneAt && c.from === effectiveDateOf(r) && dayjs(c.createdAt).format('YYYY-MM-DD') === todayKey
+        )
+      : undefined;
+  const undoBackdatedMove = async (id: string) => {
+    try {
+      await axiosInstance.post(`${API_URL}/rest-day-history/corrections/${id}/undo`, {});
+      notify?.({ type: 'success', message: 'ຍົກເລີກການຍ້າຍວັນພັກຍ້ອນຫຼັງແລ້ວ — ກັບຄືເກົ່າ' });
+      afterRestDayChange();
+      invalidate({ resource: 'attendance-daily', invalidates: ['list'] });
+      setRecurringRestFor(null);
+    } catch (err: any) {
+      notify?.({ type: 'error', message: err?.response?.data?.message || 'ຍົກເລີກບໍ່ສຳເລັດ' });
+    }
+  };
+
   const cancelRestChange = async (id: string, startedToday = false) => {
     try {
       await axiosInstance.delete(`${API_URL}/rest-day-history/${id}`);
@@ -268,7 +328,7 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
         destroyOnClose
       >
         <Typography.Paragraph type="secondary">
-          ເລືອກວັນໃນອາທິດທີ່ຄົນນີ້ພັກປະຈຳ (ເລືອກໄດ້ຫຼາຍວັນ) — ລະບົບຈະຕັ້ງເປັນວັນພັກໃຫ້ທຸກວັນນັ້ນອັດຕະໂນມັດ ນັບແຕ່ວັນທີ່ມີຜົນເປັນຕົ້ນໄປ ໂດຍບໍ່ຕ້ອງກົດເລືອກທີລະວັນ — ມື້ທີ່ຜ່ານມາແລ້ວຍັງຄືເກົ່າ
+          ເລືອກວັນໃນອາທິດທີ່ຄົນນີ້ພັກປະຈຳ (ເລືອກໄດ້ຫຼາຍວັນ) — ລະບົບຈະຕັ້ງເປັນວັນພັກໃຫ້ທຸກວັນນັ້ນອັດຕະໂນມັດ ນັບແຕ່ວັນທີ່ມີຜົນເປັນຕົ້ນໄປ ໂດຍບໍ່ຕ້ອງກົດເລືອກທີລະວັນ — ມື້ກ່ອນວັນທີ່ມີຜົນຍັງຄືເກົ່າ; ວັນທີ່ມີຜົນເລືອກຍ້ອນຫຼັງໄດ້
         </Typography.Paragraph>
         <Typography.Paragraph style={{ marginBottom: 8 }}>
           ວັນພັກປະຈຸບັນ: <Typography.Text strong>{restDaysLabel(recurringRestFor?.defaultRestDay ?? [])}</Typography.Text>
@@ -303,7 +363,7 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
         {pastRestChanges.length > 0 && (
           <div className="rest-past-changes" style={{ marginBottom: 12, padding: '8px 12px', background: 'rgba(0, 0, 0, 0.03)', borderRadius: 6 }}>
             <Typography.Text strong>
-              ປະຫວັດ — ມີຜົນແລ້ວ{pastRestChanges.some((r) => takenBackToday(r, todayKey)) ? '' : ' (ເບິ່ງຢ່າງດຽວ)'}
+              ປະຫວັດ — ມີຜົນແລ້ວ{pastRestChanges.some((r) => takenBackToday(r, todayKey) || backdatedMoveOf(r)) ? '' : ' (ເບິ່ງຢ່າງດຽວ)'}
             </Typography.Text>
             {pastRestChanges.map((r) => (
               <div key={r._id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 4 }}>
@@ -316,6 +376,19 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
                     </Tag>
                   )}
                 </Typography.Text>
+                {backdatedMoveOf(r) && (
+                  <Popconfirm
+                    title="ຍົກເລີກການຍ້າຍວັນພັກຍ້ອນຫຼັງນີ້?"
+                    description="ວັນພັກ ແລະ ມື້ທີ່ຖືກແກ້ ຈະກັບຄືເກົ່າ"
+                    okText="ຍົກເລີກການຍ້າຍ"
+                    cancelText="ບໍ່"
+                    onConfirm={() => undoBackdatedMove(backdatedMoveOf(r)!._id)}
+                  >
+                    <Button size="small" type="link" danger className="rest-backdated-undo">
+                      ຍົກເລີກ
+                    </Button>
+                  </Popconfirm>
+                )}
                 {/* Made today and started today: can still be taken back today. */}
                 {takenBackToday(r, todayKey) && (
                   <Popconfirm
@@ -344,15 +417,14 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
             allowClear={false}
             disabled={!restStart}
             value={restStart ? dayjs(restStart) : null}
-            disabledDate={(d: Dayjs) => d.format('YYYY-MM-DD') < todayKey}
+            disabledDate={(d: Dayjs) => d.format('YYYY-MM-DD') < earliestStart}
             presets={startPresets}
             onChange={(d: Dayjs | null) => d && pickRestStart(d.format('YYYY-MM-DD'))}
           />
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {startsToday
-              ? 'ມື້ນີ້ — ວັນພັກໃໝ່ມີຜົນທັນທີທີ່ບັນທຶກ. '
-              : ''}
-            ເລືອກໄດ້ແຕ່ມື້ນີ້ເປັນຕົ້ນໄປ ວັນໃດກໍໄດ້ — ມື້ທີ່ຜ່ານມາແລ້ວ{isAdmin ? ' ແກ້ໄດ້ທີ່ 🛠 ແກ້ວັນພັກຍ້ອນຫຼັງ (ແອດມິນ)' : 'ແກ້ບໍ່ໄດ້ ເບິ່ງໄດ້ແຕ່ປະຫວັດ'}
+            {startsToday ? 'ມື້ນີ້ — ວັນພັກໃໝ່ມີຜົນທັນທີທີ່ບັນທຶກ. ' : ''}
+            {pastStart ? 'ມື້ທີ່ຜ່ານມາແລ້ວ — ແຕ່ມື້ນັ້ນຫາມື້ວານຈະຖືກແກ້ຕາມວັນພັກໃໝ່ ແລະ ມີຜົນຕໍ່ມາເຖິງມື້ນີ້ ແລະ ຕໍ່ໄປ. ' : ''}
+            ເລືອກໄດ້ວັນໃດກໍໄດ້ — ມື້ທີ່ຜ່ານມາແລ້ວ (ຍ້ອນຫຼັງ), ມື້ນີ້ ຫຼື ມື້ຂ້າງໜ້າ
           </Typography.Text>
         </div>
         <Typography.Text>ວັນພັກ</Typography.Text>
@@ -392,8 +464,25 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
                       <Typography.Text strong>
                         {dayjs(shownRestPlan.effectiveDate).format('dddd DD/MM/YYYY')}
                         {shownRestPlan.effectiveDate === todayKey ? ' (ມື້ນີ້)' : ''}
+                        {shownRestPlan.backdated ? ' (ຍ້ອນຫຼັງ)' : ''}
                       </Typography.Text>
                     </div>
+                    {shownRestPlan.backdated && shownRestPlan.past && (
+                      <div className="rest-backdated-preview">
+                        <Typography.Text strong>
+                          ມື້ທີ່ຜ່ານມາ ({dayjs(shownRestPlan.past.from).format('DD/MM')} – {dayjs(shownRestPlan.past.to).format('DD/MM')}) ຈະຖືກແກ້ດັ່ງນີ້:
+                        </Typography.Text>
+                        <CorrectionDaysPreview plan={shownRestPlan.past} choice={unscannedChoice} onChoice={setUnscannedChoice} />
+                        <Input
+                          className="rest-backdated-reason"
+                          style={{ marginTop: 8 }}
+                          maxLength={300}
+                          value={backdatedReason}
+                          placeholder="ເຫດຜົນ (ບໍ່ບັງຄັບ) — ເຊັ່ນ: ພັກແທ້ວັນຈັນ ແຕ່ວັນທີ 14"
+                          onChange={(e) => setBackdatedReason(e.target.value)}
+                        />
+                      </div>
+                    )}
                     {shownRestPlan.redirected && (
                       <Typography.Text type="warning">
                         ຕຳແໜ່ງນີ້ຫ້າມພັກບາງວັນທີ່ເລືອກ — ຈະບັນທຶກເປັນ: {restDaysLabel(shownRestPlan.restDays)}
@@ -401,7 +490,11 @@ export const RecurringRestDialog: React.FC<{ employee: Employee | null; onClose:
                     )}
                     {shownRestPlan.replaces.length > 0 && (
                       <Typography.Text type="secondary">
-                        {shownRestPlan.effectiveDate === todayKey ? 'ແທນການປ່ຽນທີ່ມີຜົນມື້ນີ້' : 'ແທນການປ່ຽນທີ່ລໍຖ້າຢູ່'}:{' '}
+                        {shownRestPlan.backdated
+                          ? 'ແທນການປ່ຽນໃນຊ່ວງນີ້'
+                          : shownRestPlan.effectiveDate === todayKey
+                            ? 'ແທນການປ່ຽນທີ່ມີຜົນມື້ນີ້'
+                            : 'ແທນການປ່ຽນທີ່ລໍຖ້າຢູ່'}:{' '}
                         {shownRestPlan.replaces
                           .map((r) => `${restDaysLabel(r.newRestDay)} ແຕ່ ${dayjs(r.effectiveDate).format('DD/MM/YYYY')}`)
                           .join('; ')}

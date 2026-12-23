@@ -131,11 +131,17 @@ async function restDaysOnFor(employeeId, dateKey) {
 // HR sees to that themselves (agreed 18/12/2026). Today itself is settled by
 // settleToday below. The same for everyone, someone with no rest day yet
 // included. `reason`: 'chosen' or 'nextMonday' (none asked for).
-function startOfChange(requestedDate, now = new Date()) {
+// `allowPast`: the 📅 dialog for one person may also start on a day already
+// past (ຍ້າຍວັນພັກຍ້ອນຫຼັງ, from 24/12/2026 — restDayCorrection.js
+// applyBackdatedChange puts those days right); a week's plan never does.
+function startOfChange(requestedDate, now = new Date(), { allowPast = false } = {}) {
   const today = toDateKey(now);
   if (!requestedDate) return { effectiveDate: nextMondayAfter(today), reason: 'nextMonday' };
   if (!isRealDateKey(requestedDate)) throw badRequest('ວັນທີ່ມີຜົນບໍ່ຖືກຕ້ອງ');
-  if (requestedDate < today) throw badRequest('ມື້ທີ່ຜ່ານມາແລ້ວ ແກ້ວັນພັກບໍ່ໄດ້ (ເບິ່ງໄດ້ແຕ່ປະຫວັດ) — ເລືອກມື້ນີ້ ຫຼື ມື້ຂ້າງໜ້າ');
+  if (requestedDate < today) {
+    if (allowPast) return { effectiveDate: requestedDate, reason: 'past' };
+    throw badRequest('ມື້ທີ່ຜ່ານມາແລ້ວ ແກ້ວັນພັກບໍ່ໄດ້ (ເບິ່ງໄດ້ແຕ່ປະຫວັດ) — ເລືອກມື້ນີ້ ຫຼື ມື້ຂ້າງໜ້າ');
+  }
   return { effectiveDate: requestedDate, reason: 'chosen' };
 }
 
@@ -383,6 +389,7 @@ module.exports = {
   dropShiftMoveStartsOnRestDays,
   restDaysThisMorning,
   settleToday,
+  refreshCurrentRestDay,
   TODAY_KEPT_OFF_NOTE,
   cancelRestDayChange,
   removeRestDayChange,

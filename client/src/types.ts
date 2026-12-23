@@ -64,21 +64,29 @@ export interface RestDayChangePlan {
   restDays: number[];
   redirected: boolean;
   effectiveDate: string;
-  // 'chosen': the day asked for (today or later); 'nextMonday': none asked
-  // (server/src/utils/restDaySchedule.js startOfChange).
-  reason: 'chosen' | 'nextMonday';
+  // 'chosen': the day asked for (today or later); 'nextMonday': none asked;
+  // 'past': a day already past (server/src/utils/restDaySchedule.js startOfChange).
+  reason: 'chosen' | 'nextMonday' | 'past';
   defaultStart: string; // next Monday — where the date picker starts
   before: number[]; // what they rest on the day before effectiveDate
   unchanged: boolean;
-  replaces: { _id: string; effectiveDate: string; newRestDay: number[] }[]; // the change already waiting on effectiveDate
+  // The change already waiting on effectiveDate — or, starting on a day
+  // already past, every change from it to today.
+  replaces: { _id: string; effectiveDate: string; newRestDay: number[] }[];
   pending: { _id: string; effectiveDate: string; newRestDay: number[] }[]; // waiting changes on other days
   conflicts: { date: string; startTime?: string; endTime?: string }[];
   leavesAffected: number;
   leavesRecalculated?: number;
-  startsToday?: RestDayToday | null; // set when effectiveDate is today
+  startsToday?: RestDayToday | null; // set when effectiveDate is today or earlier
   // From the save of a change starting today: today was their rest day and
   // stays off (one-off ພັກ), since it hadn't been scanned (restDaySchedule.js settleToday).
   keptOffToday?: boolean;
+  // ຍ້າຍວັນພັກຍ້ອນຫຼັງ (from 24/12/2026): a start date already past, and what
+  // the days from it to yesterday become (server: restDayCorrection.js).
+  backdated?: boolean;
+  past?: RestDayCorrectionPreview | null;
+  // From the save of one.
+  counts?: RestDayCorrectionPreview['counts'];
 }
 
 // ວາງແຜນວັນພັກ (POST /rest-day-history/bulk/preview): what saving each
@@ -777,6 +785,8 @@ export interface RestDayCorrectionRecord {
   changedByEmail?: string;
   undoneAt?: string | null;
   undoneByEmail?: string;
+  // A back-dated move from 📅 (from `from` on), not a 🛠 range.
+  onward?: boolean;
   createdAt: string;
 }
 
