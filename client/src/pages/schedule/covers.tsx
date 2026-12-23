@@ -137,6 +137,8 @@ const FIRST_WEEK = '2026-09-28';
 // system went live, to PLAN_MONTHS_AHEAD months after this one.
 const FIRST_MONTH = '2026-10-01';
 const PLAN_MONTHS_AHEAD = 6;
+// A move may start this many days back at most (as in 📅, recurringRestDialog.tsx).
+const PLAN_DAYS_BACK = 399;
 const weekLabel = (monday: Dayjs) => `ຈັນ ${monday.format('DD/MM')} – ອາທິດ ${monday.add(6, 'day').format('DD/MM/YYYY')}`;
 const sameRest = (a: number[], b: number[]) => a.length === b.length && a.every((d) => b.includes(d));
 
@@ -198,11 +200,13 @@ const AddCoverButton: React.FC<{ onClick: () => void }> = ({ onClick }) => (
 // ຕັ້ງຄ່າແຜນວຽກ (click a day → ໄປເຮັດແທນຄົນອື່ນ) or with ມອບໝາຍການເຮັດແທນ.
 // `planner`: the ວາງແຜນວັນພັກ page (agreed 15/11/2026) — the same people, rest
 // days and covers, one month at a time (since 24/12/2026; one week before), and
-// on this month or a coming one a click moves that person's recurring rest day
-// — from the day picked in ມີຜົນແຕ່: on this month today or later, on a coming
-// one its 1st or later (any weekday since 18/12/2026). Days before today and
-// past months are only to look at here (a move back-dated goes through 📅).
-// Without it, the ການເຮັດແທນ page as is.
+// a click moves that person's recurring rest day — from the day picked in
+// ມີຜົນແຕ່ (any weekday since 18/12/2026): today on this month, the 1st on
+// another, or any day of it. A day already past too (asked for 24/12/2026 —
+// for the people whose rest day on file isn't the real one): a back-dated
+// move, as 📅 makes one — the days from it to yesterday are put right, and it
+// carries on from today (restDayPlanShared.tsx, routes/restDayHistory.js
+// planMany). Without it, the ການເຮັດແທນ page as is.
 export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = false }) => {
   const [view, setView] = useState<CoverView>('month');
   const [monthStart, setMonthStart] = useState(() => dayjs().startOf('month'));
@@ -234,10 +238,9 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
   const weekdayHeaders = datedWeek || planner;
   const monthKey = monthStart.format('YYYY-MM-DD');
   const thisMonthKey = dayjs().startOf('month').format('YYYY-MM-DD');
-  // On ວາງແຜນວັນພັກ, this month and the ones ahead take moves (from today on).
-  const editableMonth = planner && monthKey >= thisMonthKey;
-  // A month before this one, on ວາງແຜນວັນພັກ: history, only to look at.
-  const pastMonth = planner && monthKey < thisMonthKey;
+  // On ວາງແຜນວັນພັກ, every month shown takes moves — on a past day, back-dated
+  // (since 24/12/2026; this month from today on before).
+  const editableMonth = planner;
   const firstMonth = dayjs(FIRST_MONTH);
   const lastMonth = dayjs(thisMonthKey).add(PLAN_MONTHS_AHEAD, 'month');
   // Dates picked in the month view, up to MAX_PRINT_DAYS and across a month end
@@ -541,30 +544,42 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
   const invalidate = useInvalidate();
   const { open: notify } = useNotification();
 
-  // ---- ວາງແຜນວັນພັກ (planner mode). On this month or a coming one each day
-  // pressed moves that person's rest day to its weekday (Ctrl adds another,
-  // pressing a rest day takes it off); saved for good from the day picked in
-  // ມີຜົນແຕ່ — today or later on this month, its 1st or later on a coming one; a
-  // week starting partway may end up with two rest days or none, which HR sees
-  // to (agreed 18/12/2026) — after the same check as before (restDayPlanShared.tsx).
-  // The picks live in planDraft, so a click redraws that person's row, not the table.
+  // ---- ວາງແຜນວັນພັກ (planner mode). Each day pressed moves that person's rest
+  // day to its weekday (Ctrl adds another, pressing a rest day takes it off);
+  // saved for good from the day picked in ມີຜົນແຕ່ — today on this month and the
+  // 1st on another unless another day is picked, or a past day pressed with
+  // nothing picked yet (back-dated: the days from it to yesterday put right);
+  // a week starting partway may end up with two rest days or none, which HR
+  // sees to (agreed 18/12/2026) — after the same check as before
+  // (restDayPlanShared.tsx). The picks live in planDraft, so a click redraws
+  // that person's row, not the table.
   const { data: identity } = useGetIdentity<Identity>();
   const canPlan = planner && (identity?.role === 'admin' || identity?.role === 'manager');
   const [planDraft] = useState(createPlanDraft);
-  // The day a move starts: today on this month, the 1st on a coming one,
-  // unless a later day of the month is picked.
-  const firstPlanDay = monthKey > todayKey ? monthKey : todayKey;
+  // The earliest day a move may start, and the earliest of this month.
+  const earliestPlanDay = useMemo(() => {
+    const back = dayjs().subtract(PLAN_DAYS_BACK, 'day').format('YYYY-MM-DD');
+    return back > FIRST_MONTH ? back : FIRST_MONTH;
+  }, []);
+  const monthFirstPlanDay = monthKey > earliestPlanDay ? monthKey : earliestPlanDay;
+  // The day a move starts: today on this month, the 1st on another, unless
+  // another day of the month is picked.
+  const firstPlanDay = monthKey === thisMonthKey ? todayKey : monthFirstPlanDay;
   const [startPick, setStartPick] = useState<{ month: string; start: string } | null>(null);
-  const planStart = editableMonth ? (startPick?.month === monthKey && startPick.start >= firstPlanDay ? startPick.start : firstPlanDay) : null;
+  const planStart = editableMonth ? (startPick?.month === monthKey && startPick.start >= monthFirstPlanDay ? startPick.start : firstPlanDay) : null;
+  const backdatedPlan = !!planStart && planStart < todayKey;
   const planStartOptions = useMemo(
     () =>
       Array.from({ length: dayjs(monthKey).daysInMonth() }, (_, i) => dayjs(monthKey).add(i, 'day'))
-        .filter((d) => d.format('YYYY-MM-DD') >= firstPlanDay)
-        .map((d) => ({
-          value: d.format('YYYY-MM-DD'),
-          label: `${WEEKDAY_OPTIONS[d.day()].label} ${d.format('DD/MM')}${d.format('YYYY-MM-DD') === todayKey ? ' (ມື້ນີ້)' : ''}`,
-        })),
-    [monthKey, firstPlanDay, todayKey]
+        .filter((d) => d.format('YYYY-MM-DD') >= monthFirstPlanDay)
+        .map((d) => {
+          const key = d.format('YYYY-MM-DD');
+          return {
+            value: key,
+            label: `${WEEKDAY_OPTIONS[d.day()].label} ${d.format('DD/MM')}${key === todayKey ? ' (ມື້ນີ້)' : key < todayKey ? ' · ຍ້ອນຫຼັງ' : ''}`,
+          };
+        }),
+    [monthKey, monthFirstPlanDay, todayKey]
   );
   const plan = useRestDayPlanSchedule(planStart);
   const planRef = useRef(plan);
@@ -619,35 +634,55 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
   };
   // A change already saved that starts after the plan's start and rules
   // dateKey — the plan changes nothing from that day on (it rests as that says).
-  const laterChangeOn = (emp: Employee, dateKey: string) =>
-    planStart
-      ? (restRowsByEmployee.get(emp._id) ?? [])
-          .filter((r) => r.effectiveDate > planStart && r.effectiveDate <= dateKey)
-          .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.createdAt.localeCompare(b.createdAt))
-          .pop()
-      : undefined;
-  // A move starts on planStart: a day before it (or a past month) takes no
-  // clicks, nor one a later saved change rules.
+  // Back-dated, only one after today: those from the start to today are
+  // replaced by it (restDayCorrection.js applyBackdatedChange).
+  const laterChangeOn = (emp: Employee, dateKey: string, start = planStart) => {
+    if (!start) return undefined;
+    const after = start > todayKey ? start : todayKey;
+    return (restRowsByEmployee.get(emp._id) ?? [])
+      .filter((r) => r.effectiveDate > after && r.effectiveDate <= dateKey)
+      .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate) || a.createdAt.localeCompare(b.createdAt))
+      .pop();
+  };
+  const beforeHire = (emp: Employee, dateKey: string) => !!emp.hireDate && dateKey < dayjs(emp.hireDate).format('YYYY-MM-DD');
+  // A move starts on planStart. A day before it, with nothing picked yet, starts
+  // it there instead (a past day: back-dated); with picks, it's ມີຜົນແຕ່ that
+  // moves it, for all of them. A day a later saved change rules takes no click.
   const togglePlanDay = (emp: Employee, dateKey: string, adding: boolean) => {
     if (!canPlan || emp.status !== 'active' || !editableMonth || !planStart) return;
-    if (dateKey < planStart) {
-      notify?.({
-        type: 'error',
-        message:
-          dateKey < todayKey
-            ? 'ມື້ທີ່ຜ່ານມາແລ້ວ ກົດຍ້າຍໃນຕາຕະລາງບໍ່ໄດ້ — ຍ້າຍວັນພັກຍ້ອນຫຼັງ: ກົດ 📅 ຂ້າງຊື່'
-            : `ການຍ້າຍມີຜົນແຕ່ ${dayjs(planStart).format('DD/MM')} — ເລືອກມື້ທີ່ຕ້ອງການໃນ "ມີຜົນແຕ່" ກ່ອນ`,
-      });
+    if (beforeHire(emp, dateKey)) {
+      notify?.({ type: 'error', message: `ຍັງບໍ່ທັນເລີ່ມວຽກ (ເລີ່ມ ${dayjs(emp.hireDate).format('DD/MM/YYYY')})` });
       return;
     }
-    const later = laterChangeOn(emp, dateKey);
+    let start = planStart;
+    if (dateKey < planStart) {
+      if (Object.keys(planDraft.all()).length || dateKey < monthFirstPlanDay) {
+        notify?.({
+          type: 'error',
+          message:
+            dateKey < monthFirstPlanDay
+              ? `ຍ້າຍຍ້ອນຫຼັງໄດ້ແຕ່ ${dayjs(earliestPlanDay).format('DD/MM/YYYY')}`
+              : `ການຍ້າຍມີຜົນແຕ່ ${dayjs(planStart).format('DD/MM')} — ຢາກໃຫ້ເລີ່ມກ່ອນນັ້ນ: ປ່ຽນ "ມີຜົນແຕ່" (ໃຊ້ກັບທຸກຄົນທີ່ເລືອກ)`,
+        });
+        return;
+      }
+      start = dateKey;
+      setStartPick({ month: monthKey, start });
+      notify?.({
+        type: 'success',
+        message: `ມີຜົນແຕ່ ${dayjs(start).format('DD/MM')}${start < todayKey ? ' (ຍ້ອນຫຼັງ — ມື້ທີ່ຜ່ານມາຈະຖືກແກ້ຕາມວັນພັກໃໝ່)' : ''} · ປ່ຽນວັນເລີ່ມໄດ້ທີ່ "ມີຜົນແຕ່"`,
+      });
+    }
+    const later = laterChangeOn(emp, dateKey, start);
     if (later) {
       notify?.({ type: 'error', message: `ມີການປ່ຽນວັນພັກທີ່ບັນທຶກໄວ້ແລ້ວ ມີຜົນແຕ່ ${dayjs(later.effectiveDate).format('DD/MM')} — ມື້ນີ້ເປັນຕາມການປ່ຽນນັ້ນ` });
       return;
     }
-    if (planRef.current.isLoading) return;
+    // Starting somewhere new, what they rest on there is read from the month's
+    // rows; otherwise from the plan's own (loading: wait).
+    if (start === planStart && planRef.current.isLoading) return;
     const dow = dayjs(dateKey).day();
-    const planned = planRef.current.plannedOf(emp);
+    const planned = start === planStart ? planRef.current.plannedOf(emp) : restDaysOn(restRowsByEmployee.get(emp._id), emp.defaultRestDay, start);
     const current = planDraft.get(emp._id) ?? planned;
     if (!current.includes(dow) && effectiveRestrictedRestDays(emp).includes(dow)) {
       notify?.({ type: 'error', message: `ຕຳແໜ່ງນີ້ຫ້າມພັກ${WEEKDAY_OPTIONS[dow].label}` });
@@ -663,10 +698,16 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     const dow = dayjs(dateKey).day();
     // A later change already saved rules its days, whatever the plan says.
     const laterChange = editableMonth ? laterChangeOn(emp, dateKey) : undefined;
-    const inPlan = !!planStart && dateKey >= planStart && !laterChange;
-    const planned = inPlan ? planRef.current.plannedOf(emp) : [];
-    // Today, on a plan starting today: their rest day this morning moved away
-    // stays off today (restDaySchedule.js settleToday).
+    const inPlan = !!planStart && dateKey >= planStart && !laterChange && !beforeHire(emp, dateKey);
+    // Back-dated, a change on file between the start and today may rule some
+    // days now: each day is compared with what's on file for it.
+    const planned = inPlan
+      ? backdatedPlan
+        ? restDaysOn(restRowsByEmployee.get(emp._id), emp.defaultRestDay, dateKey)
+        : planRef.current.plannedOf(emp)
+      : [];
+    // Today, on a plan starting today (or back-dated): their rest day this
+    // morning moved away stays off today (restDaySchedule.js settleToday).
     const keptOffToday =
       inPlan &&
       dateKey === todayKey &&
@@ -1177,7 +1218,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
       </Table>
     ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [view, rows, rangeDays, dayInfo, shiftIndex, isLoading, employeesLoading, pinToolbar, offsetHeader, stackTop, planner, editableMonth, pastMonth, plan.rowsByEmployee, canPlan, comingRestByEmployee, planStart, restRowsByEmployee, todayKey]
+    [view, rows, rangeDays, dayInfo, shiftIndex, isLoading, employeesLoading, pinToolbar, offsetHeader, stackTop, planner, editableMonth, backdatedPlan, plan.rowsByEmployee, canPlan, comingRestByEmployee, planStart, restRowsByEmployee, todayKey]
   );
   // New data draws it in the background, so ຫາຄົນແທນຕໍ່ right after saving doesn't
   // wait for the reload that the save set off.
@@ -1325,14 +1366,14 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
                   />
                 </Space>
               )}
-              {pastMonth && (
-                <Typography.Text type="secondary" className="covers-month-note">
-                  ເດືອນທີ່ຜ່ານມາ — ເບິ່ງປະຫວັດໄດ້ຢ່າງດຽວ (ຍ້າຍວັນພັກຍ້ອນຫຼັງ: ກົດ 📅 ຂ້າງຊື່)
+              {canPlan && backdatedPlan && (
+                <Typography.Text className="covers-month-note" style={{ color: '#d46b08' }}>
+                  ຍ້ອນຫຼັງ — ແຕ່ {dayjs(planStart).format('DD/MM')} ຫາມື້ວານຈະຖືກແກ້ຕາມວັນພັກໃໝ່ (ລຶບ ຂາດ ໃນວັນພັກໃໝ່), ກວດກ່ອນບັນທຶກ
                 </Typography.Text>
               )}
-              {editableMonth && monthKey < todayKey && (
+              {canPlan && !backdatedPlan && monthKey < todayKey && (
                 <Typography.Text type="secondary" className="covers-month-note">
-                  ເດືອນນີ້ — ມື້ກ່ອນມື້ນີ້ເບິ່ງໄດ້ຢ່າງດຽວ (ຍ້າຍວັນພັກຍ້ອນຫຼັງ: ກົດ 📅 ຂ້າງຊື່)
+                  ກົດມື້ທີ່ຜ່ານມາ: ຍ້າຍຍ້ອນຫຼັງແຕ່ມື້ນັ້ນ
                 </Typography.Text>
               )}
             </>
@@ -1444,7 +1485,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
       </Space>
       <Typography.Paragraph type="secondary" className="covers-no-print">
         {planner
-          ? 'ວັນພັກ, ມື້ລາ ແລະ ການເຮັດແທນຂອງແຕ່ລະມື້ໃນເດືອນທີ່ເລືອກ. ກົດຊ່ອງວັນເພື່ອຍ້າຍວັນພັກປະຈຳອາທິດໄປວັນນັ້ນ (ກົດ Ctrl ຄ້າງໄວ້: ເພີ່ມອີກວັນ · ກົດວັນພັກອີກເທື່ອ: ເອົາອອກ), ແລ້ວກົດ ກວດ ແລະ ບັນທຶກ — ການຍ້າຍມີຜົນແຕ່ມື້ທີ່ເລືອກໃນ "ມີຜົນແຕ່" (ເດືອນນີ້: ມື້ນີ້ເປັນຕົ້ນໄປ; ເດືອນຂ້າງໜ້າ: ວັນທີ 1 ຫຼື ມື້ອື່ນຂອງເດືອນນັ້ນ); ມື້ກ່ອນນັ້ນ ແລະ ເດືອນທີ່ຜ່ານມາເບິ່ງໄດ້ຢ່າງດຽວ (ຍ້າຍວັນພັກຍ້ອນຫຼັງ: ກົດ 📅 ຂ້າງຊື່). ຍ້າຍວັນພັກທີ່ແມ່ນມື້ນີ້ອອກ: ຖ້າຍັງບໍ່ໄດ້ສະແກນ ມື້ນີ້ຍັງພັກຕາມວັນພັກເກົ່າ. ການຍ້າຍທີ່ບັນທຶກແລ້ວແຕ່ຍັງບໍ່ທັນມີຜົນ: ກອບສີສົ້ມ — "ວັນພັກໃໝ່ ແຕ່ …" ແມ່ນວັນທີ່ຍ້າຍໄປ, "ວັນພັກປະຈຸບັນ → ຍ້າຍອອກ" ແມ່ນວັນພັກຕອນນີ້; ຂ້າງຊື່ສະແດງວັນພັກປະຈຸບັນ ແລະ "→ … ແຕ່ …". 📅 ຂ້າງຊື່: ຕັ້ງວັນພັກປະຈຳຂອງຄົນນັ້ນ (ລວມທັງຄົນໃໝ່ທີ່ຍັງບໍ່ມີວັນພັກ)'
+          ? 'ວັນພັກ, ມື້ລາ ແລະ ການເຮັດແທນຂອງແຕ່ລະມື້ໃນເດືອນທີ່ເລືອກ. ກົດຊ່ອງວັນເພື່ອຍ້າຍວັນພັກປະຈຳອາທິດໄປວັນນັ້ນ (ກົດ Ctrl ຄ້າງໄວ້: ເພີ່ມອີກວັນ · ກົດວັນພັກອີກເທື່ອ: ເອົາອອກ), ແລ້ວກົດ ກວດ ແລະ ບັນທຶກ — ການຍ້າຍມີຜົນແຕ່ມື້ທີ່ເລືອກໃນ "ມີຜົນແຕ່" (ເດືອນນີ້: ມື້ນີ້; ເດືອນອື່ນ: ວັນທີ 1 — ຫຼື ມື້ອື່ນຂອງເດືອນນັ້ນ). ກົດມື້ທີ່ຜ່ານມາ (ຕອນຍັງບໍ່ໄດ້ເລືອກໃຜ): ຍ້າຍຍ້ອນຫຼັງແຕ່ມື້ນັ້ນ — ມື້ນັ້ນຫາມື້ວານຈະຖືກແກ້ຕາມວັນພັກໃໝ່ (ລຶບ ຂາດ ໃນວັນພັກໃໝ່; ວັນພັກເກົ່າທີ່ບໍ່ມີສະແກນ ເລືອກ ຂາດ ຫຼື ພັກ) ແລະ ມີຜົນຕໍ່ມາເຖິງມື້ນີ້; ຍົກເລີກໄດ້ມື້ດຽວກັນ ທີ່ 📅 ຂ້າງຊື່. ຍ້າຍວັນພັກທີ່ແມ່ນມື້ນີ້ອອກ: ຖ້າຍັງບໍ່ໄດ້ສະແກນ ມື້ນີ້ຍັງພັກຕາມວັນພັກເກົ່າ. ການຍ້າຍທີ່ບັນທຶກແລ້ວແຕ່ຍັງບໍ່ທັນມີຜົນ: ກອບສີສົ້ມ — "ວັນພັກໃໝ່ ແຕ່ …" ແມ່ນວັນທີ່ຍ້າຍໄປ, "ວັນພັກປະຈຸບັນ → ຍ້າຍອອກ" ແມ່ນວັນພັກຕອນນີ້; ຂ້າງຊື່ສະແດງວັນພັກປະຈຸບັນ ແລະ "→ … ແຕ່ …". 📅 ຂ້າງຊື່: ຕັ້ງວັນພັກປະຈຳຂອງຄົນນັ້ນ (ລວມທັງຄົນໃໝ່ທີ່ຍັງບໍ່ມີວັນພັກ)'
           : view === 'week'
           ? 'ອາທິດທີ່ເລືອກ — ທຸກຄົນໃນພະແນກ / ຕຳແໜ່ງທີ່ເລືອກ: ມື້ພັກ, ມື້ລາ ແລະ ມື້ເຮັດວຽກທີ່ມີຄົນແທນ. ກົດ "ຫາຄົນແທນ" ໃນມື້ນັ້ນ ເພື່ອມອບໝາຍ (ມື້ເຮັດວຽກປົກກະຕິ ເອົາເມົາສ໌ຊີ້ທີ່ຊ່ອງ). ຄົນທີ່ໄປແທນຕ້ອງສະແກນຕາມເວລາຂອງການແທນ'
           : 'ທຸກຄົນໃນພະແນກ / ຕຳແໜ່ງທີ່ເລືອກ — ມື້ພັກ, ມື້ລາ ແລະ ມື້ເຮັດວຽກທີ່ມີຄົນແທນ. ກົດ "ຫາຄົນແທນ" ໃນມື້ນັ້ນ ເພື່ອມອບໝາຍ (ມື້ເຮັດວຽກປົກກະຕິ ເອົາເມົາສ໌ຊີ້ທີ່ຊ່ອງ). ຄົນທີ່ໄປແທນຕ້ອງສະແກນຕາມເວລາຂອງການແທນ ບໍ່ແມ່ນກະປົກກະຕິຂອງຕົນເອງ'}

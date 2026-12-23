@@ -7,8 +7,8 @@ import { ScheduleCoversGrid } from './covers';
 // this month or a coming one a click on a day moves that person's recurring
 // rest day, saved from the day picked in ມີຜົນແຕ່ — today or any later day
 // (since 18/12/2026) — after the usual check (routes/restDayHistory.js
-// planMany); 📅 by a name sets one person's, back-dated too. Days before today
-// and past months are only to look at here.
+// planMany); a past day too, back-dated as 📅 does it (since 24/12/2026: the
+// days from it to yesterday are put right). 📅 by a name sets one person's.
 // The grid is ການເຮັດແທນ's own (covers.tsx, planner mode), so both show the
 // same thing.
 export const RestDayPlanPage: React.FC = () => (

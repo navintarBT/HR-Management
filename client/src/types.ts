@@ -90,7 +90,9 @@ export interface RestDayChangePlan {
 }
 
 // ວາງແຜນວັນພັກ (POST /rest-day-history/bulk/preview): what saving each
-// person's row would do, or why it can't be saved.
+// person's row would do, or why it can't be saved. A plan starting on a day
+// already past (from 24/12/2026): 'backdated', done as 📅 does one — `past` is
+// what the days from it to yesterday become.
 export interface RestDayPlanRow {
   employee: string;
   employeeCode?: string;
@@ -99,15 +101,17 @@ export interface RestDayPlanRow {
   redirected?: boolean;
   before?: number[];
   planned?: number[];
-  action: 'change' | 'replace' | 'cancel' | 'none';
+  action: 'change' | 'replace' | 'cancel' | 'backdated' | 'none';
   conflicts?: { date: string; startTime?: string; endTime?: string }[];
   leavesAffected?: number;
-  today?: RestDayToday; // set when the plan starts today
+  today?: RestDayToday; // set when the plan starts today or earlier
+  past?: RestDayCorrectionPreview;
   error?: string;
 }
 
 export interface RestDayPlanPreview {
   effectiveDate: string;
+  backdated?: boolean;
   rows: RestDayPlanRow[];
   errors: RestDayPlanRow[];
 }
@@ -119,6 +123,11 @@ export interface RestDayPlanResult {
   leavesRecalculated: number;
   // A plan starting today: how many people stay off today (see RestDayChangePlan.keptOffToday).
   keptOffToday?: number;
+  // Back-dated: the sweep's ຂາດ taken off, and anyone it couldn't be done for
+  // (the others are saved).
+  backdated?: boolean;
+  absencesRemoved?: number;
+  failed?: { employee: string; employeeCode?: string; name?: string; error: string }[];
 }
 
 export interface Employee {

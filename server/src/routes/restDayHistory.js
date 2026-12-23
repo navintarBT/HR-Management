@@ -224,13 +224,21 @@ router.post('/', authenticate, requireRole('admin', 'manager'), async (req, res,
 // that day); 'cancel' (back to what they rest on just before it, so the
 // waiting change goes); 'none' — or, in `error`, why it can't be saved. From
 // today, each row's `today` is what planChange's `startsToday` is for one.
+//
+// From 24/12/2026 the day may also be one already past (asked for: "ແກ້ຍ້ອນຫຼັງ
+// ໄດ້ແບບກົດຊ່ອງໃນຕາຕະລາງ" — the people whose rest day on file isn't the real
+// one): each row is then 'backdated' (or 'none'), done as the 📅 dialog does
+// one (restDayCorrection.js applyBackdatedChange) — `past` says what the days
+// from it to yesterday become, `today` what today does — so fewer at a time.
 const MAX_PLAN_ROWS = 1000;
+const MAX_BACKDATED_ROWS = 100;
 async function planMany(effectiveDate, changes, now = new Date()) {
-  // Today or a later day, like any change by hand (startOfChange).
+  // Today or a later day — or one already past (back-dated).
   if (!effectiveDate) throw badRequest('ເລືອກວັນທີ່ມີຜົນ');
-  startOfChange(effectiveDate, now);
+  const backdated = startOfChange(effectiveDate, now, { allowPast: true }).reason === 'past';
   if (!Array.isArray(changes) || !changes.length) throw badRequest('ບໍ່ມີການປ່ຽນໃຫ້ບັນທຶກ');
   if (changes.length > MAX_PLAN_ROWS) throw badRequest(`ບັນທຶກໄດ້ສູງສຸດ ${MAX_PLAN_ROWS} ຄົນຕໍ່ຄັ້ງ`);
+  if (backdated && changes.length > MAX_BACKDATED_ROWS) throw badRequest(`ຍ້າຍວັນພັກຍ້ອນຫຼັງ ບັນທຶກໄດ້ສູງສຸດ ${MAX_BACKDATED_ROWS} ຄົນຕໍ່ຄັ້ງ`);
   const requested = new Map();
   for (const c of changes) {
     const days = c?.restDays;
@@ -243,25 +251,35 @@ async function planMany(effectiveDate, changes, now = new Date()) {
   const dayBefore = addDays(effectiveDate, -1);
   const today = toDateKey(now);
   const fromToday = effectiveDate === today;
-  const [employees, schedules, waitingRows, queuedShifts, leaves, recordedToday] = await Promise.all([
+  // Queued shifts that would bring them in on a new rest day: only days to come.
+  const conflictFrom = backdated ? today : effectiveDate;
+  const [employees, schedules, waitingRows, todayRows, queuedShifts, leaves, recordedToday] = await Promise.all([
     Employee.find({ _id: { $in: ids } }, 'employeeCode firstName lastName position defaultRestDay restrictedRestDays restDayFallback').lean(),
-    loadRestDaySchedules(ids, dayBefore, dayBefore),
+    loadRestDaySchedules(ids, dayBefore, backdated ? today : dayBefore),
     RestDayHistory.find({ employee: { $in: ids }, effectiveDate }).sort({ createdAt: 1 }).lean(),
-    Shift.find({ employee: { $in: ids }, date: { $gte: effectiveDate, $lte: horizonOf(effectiveDate) }, status: 'scheduled' }, 'employee date startTime endTime').lean(),
+    backdated ? RestDayHistory.find({ employee: { $in: ids }, effectiveDate: today }).sort({ createdAt: 1 }).lean() : [],
+    Shift.find({ employee: { $in: ids }, date: { $gte: conflictFrom, $lte: horizonOf(conflictFrom) }, status: 'scheduled' }, 'employee date startTime endTime').lean(),
     Leave.find({ employee: { $in: ids }, status: { $in: ['pending', 'approved'] }, endDate: { $gte: new Date(`${effectiveDate}T00:00:00`) } }, 'employee').lean(),
-    fromToday ? AttendanceDaily.find({ employee: { $in: ids }, date: today }, 'employee').lean() : [],
+    fromToday || backdated ? AttendanceDaily.find({ employee: { $in: ids }, date: today }, 'employee').lean() : [],
   ]);
   const recorded = new Set(recordedToday.map((a) => String(a.employee)));
   const positionIds = employees.map((e) => e.position).filter(Boolean);
   const positions = new Map((await Position.find({ _id: { $in: positionIds } }, 'restrictedRestDays restDayFallback').lean()).map((p) => [String(p._id), p]));
   const byId = new Map(employees.map((e) => [String(e._id), e]));
   const waiting = new Map(waitingRows.map((r) => [String(r.employee), r]));
+  // The latest change dated today, per person (sorted oldest first).
+  const todayRowOf = new Map(todayRows.map((r) => [String(r.employee), r]));
   const shiftsOf = new Map();
   for (const s of queuedShifts) shiftsOf.set(String(s.employee), [...(shiftsOf.get(String(s.employee)) ?? []), s]);
   const leavesOf = new Map();
   for (const l of leaves) leavesOf.set(String(l.employee), (leavesOf.get(String(l.employee)) ?? 0) + 1);
 
-  const rows = ids.map((id) => {
+  const rows = [];
+  for (const id of ids) {
+    // eslint-disable-next-line no-await-in-loop
+    rows.push(await planRow(id));
+  }
+  async function planRow(id) {
     const employee = byId.get(id);
     if (!employee) return { employee: id, action: 'none', error: 'ບໍ່ພົບພະນັກງານ' };
     const base = { employee: id, employeeCode: employee.employeeCode ?? '', name: `${employee.firstName ?? ''} ${employee.lastName ?? ''}`.trim() };
@@ -272,6 +290,31 @@ async function planMany(effectiveDate, changes, now = new Date()) {
       return { ...base, action: 'none', error: err.message };
     }
     const before = restDaysOn(schedules.get(id), employee.defaultRestDay, dayBefore);
+    if (backdated) {
+      // As planChange works out one starting on a day already past.
+      let past;
+      try {
+        past = await previewBackdatedDays({ employeeId: id, from: effectiveDate, restDays }, now);
+      } catch (err) {
+        if (!err.status) throw err;
+        return { ...base, restDays, action: 'none', error: err.message };
+      }
+      const restNow = restDaysOn(schedules.get(id), employee.defaultRestDay, today);
+      const todayRow = todayRowOf.get(id);
+      const moves = !past.unchanged || !sameRestDays(restNow, restDays) || !!todayRow;
+      return {
+        ...base,
+        restDays,
+        redirected: !sameRestDays(restDays, requested.get(id)),
+        before,
+        planned: restDaysOn(schedules.get(id), employee.defaultRestDay, effectiveDate),
+        action: moves ? 'backdated' : 'none',
+        conflicts: moves ? conflictsOn(shiftsOf.get(id) ?? [], restDays) : [],
+        leavesAffected: moves ? leavesOf.get(id) ?? 0 : 0,
+        today: { restThisMorning: restDaysThisMorning(todayRow, restNow, today), restNow, recorded: recorded.has(id) },
+        past,
+      };
+    }
     const planned = waiting.get(id)?.newRestDay ?? before;
     let action = 'none';
     if (!sameRestDays(planned, restDays)) action = sameRestDays(before, restDays) ? 'cancel' : waiting.has(id) ? 'replace' : 'change';
@@ -286,8 +329,8 @@ async function planMany(effectiveDate, changes, now = new Date()) {
       leavesAffected: action === 'none' ? 0 : leavesOf.get(id) ?? 0,
       today: fromToday ? { restThisMorning: restDaysThisMorning(waiting.get(id), planned, today), restNow: planned, recorded: recorded.has(id) } : undefined,
     };
-  });
-  return { effectiveDate, rows, errors: rows.filter((r) => r.error) };
+  }
+  return { effectiveDate, backdated, rows, errors: rows.filter((r) => r.error) };
 }
 
 router.post('/bulk/preview', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
@@ -300,6 +343,9 @@ router.post('/bulk/preview', authenticate, requireRole('admin', 'manager'), asyn
 });
 
 // Saves a plan — all of it or, when any row can't be saved, none of it.
+// Back-dated: each person as the 📅 dialog saves one (applyBackdatedChange),
+// with the one choice sent for former rest days with no scan; each is kept as
+// its own correction, taken back from 📅 the same day.
 router.post('/bulk', authenticate, requireRole('admin', 'manager'), async (req, res, next) => {
   try {
     const plan = await planMany(req.body.effectiveDate, req.body.changes);
@@ -307,6 +353,7 @@ router.post('/bulk', authenticate, requireRole('admin', 'manager'), async (req, 
       return res.status(400).json({ message: `ບັນທຶກບໍ່ໄດ້ ${plan.errors.length} ຄົນ — ຍັງບໍ່ໄດ້ບັນທຶກຫຍັງ`, errors: plan.errors });
     }
     const todo = plan.rows.filter((r) => r.action !== 'none');
+    if (plan.backdated) return res.json(await saveBackdatedPlan(plan, todo, req));
     const who = { changedBy: req.user.employeeId ? req.user.employeeId._id : undefined, changedByEmail: req.user.email };
     let leavesRecalculated = 0;
     let keptOffToday = 0;
@@ -337,6 +384,39 @@ router.post('/bulk', authenticate, requireRole('admin', 'manager'), async (req, 
     next(err);
   }
 });
+
+async function saveBackdatedPlan(plan, todo, req) {
+  const { unscannedChoice } = req.body;
+  if (!todo.length) throw badRequest('ບໍ່ມີຫຍັງປ່ຽນ — ວັນພັກເປັນແບບນີ້ຢູ່ແລ້ວ');
+  if (todo.some((r) => r.past?.needsChoice) && !['absent', 'rest'].includes(unscannedChoice)) {
+    throw badRequest('ເລືອກກ່ອນວ່າວັນພັກເກົ່າທີ່ບໍ່ໄດ້ມາ ຈະໃຫ້ເປັນ ຂາດ ຫຼື ມື້ພັກ');
+  }
+  const reason = (req.body.reason ?? '').trim() || `ຍ້າຍວັນພັກຍ້ອນຫຼັງ ແຕ່ ${plan.effectiveDate} (ວາງແຜນວັນພັກ)`;
+  const result = { effectiveDate: plan.effectiveDate, backdated: true, changed: 0, cancelled: 0, absencesRemoved: 0, leavesRecalculated: 0, keptOffToday: 0, failed: [] };
+  // One person at a time: each is a correction of its own, and one going wrong
+  // leaves the others done (said in `failed`).
+  for (const r of todo) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const done = await applyBackdatedChange({
+        employeeId: r.employee,
+        from: plan.effectiveDate,
+        restDays: r.restDays,
+        unscannedChoice: r.past?.needsChoice ? unscannedChoice : null,
+        reason,
+        user: req.user,
+      });
+      result.changed += 1;
+      result.absencesRemoved += done.counts?.absencesRemoved ?? 0;
+      result.leavesRecalculated += done.leavesRecalculated ?? 0;
+      if (done.keptOffToday) result.keptOffToday += 1;
+    } catch (err) {
+      if (!err.status) console.error('[rest-day bulk back-dated]', r.employeeCode, err);
+      result.failed.push({ employee: r.employee, employeeCode: r.employeeCode, name: r.name, error: err.status ? err.message : 'ບັນທຶກບໍ່ສຳເລັດ' });
+    }
+  }
+  return result;
+}
 
 // ແກ້ວັນພັກຍ້ອນຫຼັງ (utils/restDayCorrection.js) — admin only: it rewrites
 // days already past (history, the sweep's ຂາດ, leaves). Above /:id so the

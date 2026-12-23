@@ -41,19 +41,21 @@ const ACTION_TEXT: Record<RestDayCorrectionAction, string> = {
   leave: 'ຢູ່ໃນໃບລາ — ຄິດມື້ລາໃໝ່',
 };
 
-const CHOICE_TEXT: Record<Choice, string> = {
+export const CHOICE_TEXT: Record<Choice, string> = {
   absent: 'ລົງເປັນ ຂາດ',
   rest: 'ໃຫ້ເປັນມື້ພັກ (ພັກ)',
 };
 
 // What the past days become, for the 🛠 correction and a back-dated move in 📅
 // alike: what's on file now, the counts, day by day, and — for former rest
-// days with no scan — the ຂາດ / ພັກ choice.
+// days with no scan — the ຂາດ / ພັກ choice (`hideChoice`: asked once below,
+// for everyone, as ວາງແຜນວັນພັກ's check does).
 export const CorrectionDaysPreview: React.FC<{
   plan: RestDayCorrectionPreview;
   choice: Choice | null;
-  onChoice: (c: Choice) => void;
-}> = ({ plan, choice, onChoice }) => {
+  onChoice?: (c: Choice) => void;
+  hideChoice?: boolean;
+}> = ({ plan, choice, onChoice, hideChoice = false }) => {
   const dayText = (d: RestDayCorrectionPreview['days'][number]) =>
     d.action === 'unscanned' ? `${ACTION_TEXT.unscanned} — ${choice ? CHOICE_TEXT[choice] : 'ເລືອກດ້ານລຸ່ມ'}` : ACTION_TEXT[d.action];
   return (
@@ -88,13 +90,13 @@ export const CorrectionDaysPreview: React.FC<{
           ]}
         />
       )}
-      {plan.needsChoice && (
+      {plan.needsChoice && !hideChoice && (
         <Alert
           type="warning"
           showIcon
           message={`ວັນພັກເກົ່າ ${plan.counts.unscanned} ມື້ ທີ່ບໍ່ມີສະແກນ — ຈະໃຫ້ເປັນຫຍັງ?`}
           description={
-            <Radio.Group className="rest-correction-choice" value={choice} onChange={(e) => onChoice(e.target.value)}>
+            <Radio.Group className="rest-correction-choice" value={choice} onChange={(e) => onChoice?.(e.target.value)}>
               <Radio value="absent">{CHOICE_TEXT.absent}</Radio>
               <Radio value="rest">{CHOICE_TEXT.rest}</Radio>
             </Radio.Group>
