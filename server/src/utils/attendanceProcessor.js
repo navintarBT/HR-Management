@@ -254,6 +254,15 @@ async function isRestDay(employeeId, dateKey) {
   return (await restDaysOnFor(employeeId, dateKey)).includes(new Date(`${dateKey}T00:00:00`).getDay());
 }
 
+// Whether nobody is expected at work on dateKey: a ພັກ or swapped-blank row
+// (pickDayOverride's pick), or — with no row of the day — the recurring rest
+// day in force then. Same reading as markAbsentForMissedScans.
+async function isOffDay(employeeId, dateKey) {
+  const status = pickDayOverride(await Shift.find({ employee: employeeId, date: dateKey }, 'status').lean())?.status;
+  if (status) return status === 'rest' || status === 'swapped';
+  return (await restDaysOnFor(employeeId, dateKey)).includes(new Date(`${dateKey}T00:00:00`).getDay());
+}
+
 // A rest day only behaves like their regular overnight shift if they actually
 // came in for it that evening — people do work rest days without a planner
 // entry (about 1 scanned day in 11), so it can't simply count as "no shift".
@@ -505,6 +514,15 @@ async function rejudgeDayList(employeeId, dayKeys) {
     const fromScans = leftover && (leftover.firstIn || leftover.lastOut) && !leftover.autoFilledReason;
     // eslint-disable-next-line no-await-in-loop
     if (fromScans && leftover.status !== 'leave' && !isLockedByHand(leftover)) await leftover.deleteOne();
+    // A no-show the system recorded on a day that is now off — a ພັກ set on it
+    // afterwards, the week's rest moved onto it (ຕັ້ງຄ່າແຜນວຽກ's one-week swap)
+    // — no longer stands: nobody is absent from a day off. One set by hand
+    // (disciplinary) stays. Seen 26/12/2026: the ພັກ that made 10097's Sunday
+    // 29/11 her rest day left its ຂາດ X3 in place.
+    else if (leftover?.status === 'absent' && !fromScans && !isLockedByHand(leftover)) {
+      // eslint-disable-next-line no-await-in-loop
+      if (await isOffDay(employeeId, day)) await leftover.deleteOne();
+    }
   }
 }
 
@@ -723,8 +741,9 @@ const ABSENT_SWEEP_DAYS_BACK = 4;
 
 // `fromDate` and `employeeIds` narrow it to some people, every day from that
 // date to yesterday instead of the last few (a reverted position swap checks
-// everyone it moved back, from the swap's date on).
-async function markAbsentForMissedScans({ fromDate, employeeIds } = {}) {
+// everyone it moved back, from the swap's date on); `toDate` stops it there (a
+// schedule changed on one past day — routes/shifts.js — checks just that day).
+async function markAbsentForMissedScans({ fromDate, toDate, employeeIds } = {}) {
   const now = new Date();
   const today = toDateKey(now);
   const employees = await Employee.find(
@@ -741,6 +760,7 @@ async function markAbsentForMissedScans({ fromDate, employeeIds } = {}) {
 
   for (let daysAgo = 1; daysAgo <= daysBack; daysAgo += 1) {
     const dateKey = addDays(toDateKey(now), -daysAgo);
+    if (toDate && dateKey > toDate) continue;
     const dow = new Date(`${dateKey}T00:00:00`).getDay();
 
     // eslint-disable-next-line no-await-in-loop

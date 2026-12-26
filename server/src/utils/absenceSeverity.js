@@ -1,6 +1,8 @@
 const Employee = require('../models/Employee');
 const AttendanceDaily = require('../models/AttendanceDaily');
 const NoAbsenceDate = require('../models/NoAbsenceDate');
+const Position = require('../models/Position');
+const ScheduledPositionSwap = require('../models/ScheduledPositionSwap');
 
 const TIER_RANK = { X2: 2, X3: 3 };
 const heavier = (a, b) => ((TIER_RANK[b] ?? 0) > (TIER_RANK[a] ?? 0) ? b : a);
@@ -52,6 +54,58 @@ function severityUnderRules(employee, dateKey, dateRules) {
 const RULE_FIELDS = 'position noAbsenceDays noAbsenceSeverity ordinaryAbsenceSeverity';
 const POSITION_RULE_FIELDS = 'noAbsenceDays noAbsenceSeverity ordinaryAbsenceSeverity';
 
+// An absence costs what the rules of the position held THAT DAY say, not the
+// current one. ສະຫຼັບຕຳແໜ່ງ moves people at 00:00 on its date, while the day
+// before's absences are recorded after it (a night shift's around 10:00) — they
+// read the new position's rules: 10097's Sunday 29/11/2026 was locked X3 from
+// ເສີບKTVກະເຊົ້າ, moved into that night, instead of X2 from ເສີບKTVກະແລງ. So the
+// position held on a day is the one the first applied swap after it moved them
+// out of, else their current one. A position changed by hand on the employee
+// form carries no date — that keeps the current one (its own save asks whether
+// to re-apply the tiers).
+
+// Applied swaps dated after fromKey, per mover: [{ date, left }] by date.
+async function loadLaterSwaps(employeeIds, fromKey) {
+  const query = { status: 'applied', effectiveDate: { $gt: fromKey } };
+  if (employeeIds) query['movers.employee'] = { $in: employeeIds };
+  const swaps = await ScheduledPositionSwap.find(query, 'positionA positionB effectiveDate movers.employee movers.from').sort({ effectiveDate: 1 }).lean();
+  const byEmployee = new Map();
+  for (const s of swaps) {
+    for (const m of s.movers ?? []) {
+      const key = String(m.employee);
+      (byEmployee.get(key) ?? byEmployee.set(key, []).get(key)).push({ date: s.effectiveDate, left: String(m.from === 'A' ? s.positionA : s.positionB) });
+    }
+  }
+  return byEmployee;
+}
+
+const positionIdOf = (position) => (position ? String(position._id ?? position) : null);
+
+// The id of the position this employee held on dateKey.
+function positionIdOn(employee, dateKey, laterSwaps) {
+  const moved = (laterSwaps?.get(String(employee._id)) ?? []).find((s) => s.date > dateKey);
+  return moved ? moved.left : positionIdOf(employee.position);
+}
+
+// Everything tierOn reads for these employees' days in [fromKey, toKey]
+// (employeeIds null = everyone).
+async function loadRuleContext(employeeIds, fromKey, toKey) {
+  const [dateRules, laterSwaps, positions] = await Promise.all([
+    loadDateRules(fromKey, toKey),
+    loadLaterSwaps(employeeIds, fromKey),
+    Position.find({}, POSITION_RULE_FIELDS).lean(),
+  ]);
+  return { dateRules, laterSwaps, positions: new Map(positions.map((p) => [String(p._id), p])) };
+}
+
+// severityUnderRules for the position held on dateKey. `employee` has
+// RULE_FIELDS with its position populated (POSITION_RULE_FIELDS).
+function tierOn(employee, dateKey, ctx) {
+  const heldId = positionIdOn(employee, dateKey, ctx.laterSwaps);
+  const held = heldId && heldId !== positionIdOf(employee.position) ? ctx.positions.get(heldId) : null;
+  return severityUnderRules(held ? { ...employee, position: held } : employee, dateKey, ctx.dateRules);
+}
+
 const CLEARED_SEVERITY = { absenceSeverity: null, absenceSeveritySetAt: null, absenceSeverityByEmail: null };
 
 // The severity fields for an absence being written on (employeeId, dateKey):
@@ -70,11 +124,11 @@ async function severityFieldsForAbsence(employeeId, dateKey) {
       absenceSeverityByEmail: existing.absenceSeverityByEmail ?? null,
     };
   }
-  const [employee, dateRules] = await Promise.all([
+  const [employee, ctx] = await Promise.all([
     Employee.findById(employeeId, RULE_FIELDS).populate('position', POSITION_RULE_FIELDS).lean(),
-    loadDateRules(dateKey, dateKey),
+    loadRuleContext([employeeId], dateKey, dateKey),
   ]);
-  return { absenceSeverity: employee ? severityUnderRules(employee, dateKey, dateRules) : null, absenceSeveritySetAt: new Date(), absenceSeverityByEmail: null };
+  return { absenceSeverity: employee ? tierOn(employee, dateKey, ctx) : null, absenceSeveritySetAt: new Date(), absenceSeverityByEmail: null };
 }
 
 // One employee with the fields severityUnderRules reads (leaveDeduction.js
@@ -96,7 +150,7 @@ async function lockUnlockedAbsences() {
   if (!rows.length) return 0;
   const byId = await loadEmployeesById({ _id: { $in: [...new Set(rows.map((r) => String(r.employee)))] } });
   const dates = rows.map((r) => r.date).sort();
-  const dateRules = await loadDateRules(dates[0], dates[dates.length - 1]);
+  const ctx = await loadRuleContext([...byId.keys()], dates[0], dates[dates.length - 1]);
   const now = new Date();
   await AttendanceDaily.bulkWrite(
     rows.map((r) => {
@@ -104,7 +158,7 @@ async function lockUnlockedAbsences() {
       return {
         updateOne: {
           filter: { _id: r._id },
-          update: { $set: { absenceSeverity: employee ? severityUnderRules(employee, r.date, dateRules) : null, absenceSeveritySetAt: now } },
+          update: { $set: { absenceSeverity: employee ? tierOn(employee, r.date, ctx) : null, absenceSeveritySetAt: now } },
         },
       };
     })
@@ -112,27 +166,29 @@ async function lockUnlockedAbsences() {
   return rows.length;
 }
 
-// The absences in [from, to] — of the given employees, or of everyone
-// currently in the given positions, or of everyone — whose locked tier differs
-// from what today's rules give them; with `apply`, rewritten to it. This is
-// the one deliberate way a recorded absence's tier changes: the question
-// asked after a rule change or position move, and ຄິດລະດັບໃໝ່.
+// The absences in [from, to] — of the given employees, or recorded while in
+// the given positions (the position held that day — a rule change on a
+// position is about the days spent in it), or of everyone — whose locked tier
+// differs from what today's rules give them; with `apply`, rewritten to it.
+// This is the one deliberate way a recorded absence's tier changes: the
+// question asked after a rule change or position move, and ຄິດລະດັບໃໝ່.
 async function reapplyAbsenceSeverity({ from, to, employeeIds, positionIds, apply, byEmail }) {
   const employeeQuery = {};
   if (employeeIds?.length) employeeQuery._id = { $in: employeeIds };
-  if (positionIds?.length) employeeQuery.position = { $in: positionIds };
   const byId = await loadEmployeesById(employeeQuery, 'employeeCode firstName lastName');
   if (!byId.size) return [];
   const rows = await AttendanceDaily.find(
     { status: 'absent', date: { $gte: from, $lte: to }, employee: { $in: [...byId.keys()] } },
     'employee date absenceSeverity'
   ).lean();
-  const dateRules = await loadDateRules(from, to);
+  const ctx = await loadRuleContext([...byId.keys()], from, to);
+  const inPositions = positionIds?.length ? new Set(positionIds.map(String)) : null;
 
   const changes = [];
   for (const r of rows) {
     const employee = byId.get(String(r.employee));
-    const next = severityUnderRules(employee, r.date, dateRules);
+    if (inPositions && !inPositions.has(positionIdOn(employee, r.date, ctx.laterSwaps))) continue;
+    const next = tierOn(employee, r.date, ctx);
     const current = r.absenceSeverity ?? null;
     if (next === current) continue;
     changes.push({
@@ -161,4 +217,14 @@ async function reapplyAbsenceSeverity({ from, to, employeeIds, positionIds, appl
   return changes;
 }
 
-module.exports = { severityUnderRules, severityFieldsForAbsence, loadRuleEmployee, loadDateRules, lockUnlockedAbsences, reapplyAbsenceSeverity, CLEARED_SEVERITY };
+module.exports = {
+  severityUnderRules,
+  severityFieldsForAbsence,
+  loadRuleEmployee,
+  loadDateRules,
+  loadRuleContext,
+  tierOn,
+  lockUnlockedAbsences,
+  reapplyAbsenceSeverity,
+  CLEARED_SEVERITY,
+};

@@ -3,7 +3,7 @@ const Employee = require('../models/Employee');
 const Shift = require('../models/Shift');
 const { toDateKey, dayRange } = require('./attendanceProcessor');
 const { loadRestDaySchedules, restDaysOn } = require('./restDaySchedule');
-const { severityUnderRules, loadRuleEmployee, loadDateRules } = require('./absenceSeverity');
+const { tierOn, loadRuleEmployee, loadRuleContext } = require('./absenceSeverity');
 
 // ວັນພັກປະຈຳປີ when the employee's own is blank (asked for 2026-12-15: 176 of
 // 246 had none set, and the rule is "more than 15 days").
@@ -83,10 +83,8 @@ async function overQuotaEntries(employeeId, keys, previous) {
   if (!keys.length) return [];
   const kept = new Map((previous ?? []).map((o) => [o.date, o]));
   const fresh = keys.filter((k) => !kept.has(k)).sort();
-  const [rules, dateRules] = fresh.length ? await Promise.all([loadRuleEmployee(employeeId), loadDateRules(fresh[0], fresh[fresh.length - 1])]) : [null, null];
-  return keys.map((k) =>
-    kept.has(k) ? { date: k, severity: kept.get(k).severity ?? null } : { date: k, severity: rules ? severityUnderRules(rules, k, dateRules) : null }
-  );
+  const [rules, ctx] = fresh.length ? await Promise.all([loadRuleEmployee(employeeId), loadRuleContext([employeeId], fresh[0], fresh[fresh.length - 1])]) : [null, null];
+  return keys.map((k) => (kept.has(k) ? { date: k, severity: kept.get(k).severity ?? null } : { date: k, severity: rules ? tierOn(rules, k, ctx) : null }));
 }
 
 // ມື້ທີ່ຕ້ອງຕັດເງີນ x1 / ປ are computed ONCE — at creation, or again on an edit

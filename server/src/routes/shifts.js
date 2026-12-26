@@ -5,7 +5,7 @@ const Leave = require('../models/Leave');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { resolveRestDayForEmployee, nearestDateForWeekday } = require('../utils/restDayRules');
 const { followsIrregularRule } = require('../utils/substituteRule');
-const { rejudgeAroundDay, dayRange } = require('../utils/attendanceProcessor');
+const { rejudgeAroundDay, dayRange, markAbsentForMissedScans, toDateKey } = require('../utils/attendanceProcessor');
 const { recomputeLeavesAfterHolidayChange, recomputeLeavesAfterRestChange } = require('../utils/leaveDeduction');
 
 const router = express.Router();
@@ -95,8 +95,13 @@ async function ensurePersonalRestDayAllowed(employeeId, date, holidayId) {
 // Scans are judged by the time set for that day, so when it's set, changed or
 // removed the scans already in are judged again. Never fails the save itself —
 // the shift is the thing HR asked for, and the next scan judges the day anyway.
+// A past day left a work day with no scan is ຂາດ straight away (the absence
+// sweep only looks a few days back, so an older one stayed blank — and counted
+// as ມ on ສະຫຼຸບມື້ເຮັດວຽກ — although the one-week swap warns it means ຂາດ); one
+// left a day off loses the ຂາດ the system had recorded (rejudgeAroundDay).
 async function rejudgeDays(...rows) {
   const seen = new Set();
+  const todayKey = toDateKey(new Date());
   for (const { employee, date } of rows) {
     const key = `${employee}_${date}`;
     if (seen.has(key)) continue;
@@ -104,6 +109,8 @@ async function rejudgeDays(...rows) {
     try {
       // eslint-disable-next-line no-await-in-loop
       await rejudgeAroundDay(employee, date);
+      // eslint-disable-next-line no-await-in-loop
+      if (date < todayKey) await markAbsentForMissedScans({ fromDate: date, toDate: date, employeeIds: [employee] });
     } catch (err) {
       console.error('[shifts] re-judging scans failed', key, err);
     }
