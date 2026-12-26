@@ -1,8 +1,8 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useSelect } from '@refinedev/antd';
 import { useList, useCustom, useCreate, useDelete, useInvalidate, useNotification, useGetIdentity } from '@refinedev/core';
-import { Table, Button, Space, Typography, Popconfirm, Statistic, Card, Select, Modal, Form, DatePicker, TimePicker, Segmented, Grid, Tooltip, Alert } from 'antd';
-import { LeftOutlined, RightOutlined, DeleteOutlined, PlusOutlined, PrinterOutlined, LinkOutlined, CalendarOutlined } from '@ant-design/icons';
+import { Table, Button, Space, Typography, Popconfirm, Statistic, Card, Select, Modal, Form, DatePicker, TimePicker, Segmented, Grid, Tooltip, Alert, Input } from 'antd';
+import { LeftOutlined, RightOutlined, DeleteOutlined, PlusOutlined, PrinterOutlined, LinkOutlined, CalendarOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import type { Department, Employee, Identity, Leave, Position, RestDayScheduleRow, Shift, ShiftChangeLogEntry } from '../../types';
 import { API_URL } from '../../providers/axios';
@@ -139,6 +139,9 @@ const FIRST_MONTH = '2026-10-01';
 const PLAN_MONTHS_AHEAD = 6;
 // A move may start this many days back at most (as in 📅, recurringRestDialog.tsx).
 const PLAN_DAYS_BACK = 399;
+// ວາງແຜນວັນພັກ's own ຈາກວັນທີ – ຫາວັນທີ (asked for 26/12/2026): the days shown,
+// up to this many, across a month end if need be.
+const PLAN_RANGE_MAX_DAYS = 31;
 const weekLabel = (monday: Dayjs) => `ຈັນ ${monday.format('DD/MM')} – ອາທິດ ${monday.add(6, 'day').format('DD/MM/YYYY')}`;
 const sameRest = (a: number[], b: number[]) => a.length === b.length && a.every((d) => b.includes(d));
 
@@ -230,8 +233,8 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     ];
   }, [thisMonday]);
   // One dated week: ການເຮັດແທນ's ລາຍອາທິດ (agreed 15/11/2026 — covers are
-  // assigned there day by day, like the month view). ວາງແຜນວັນພັກ is always the
-  // whole of monthStart's month.
+  // assigned there day by day, like the month view). ວາງແຜນວັນພັກ shows
+  // monthStart's month, or its own ຈາກວັນທີ – ຫາວັນທີ (since 26/12/2026).
   const datedWeek = !planner && view === 'week';
   // Weekday and date on each day column: a dated week, and ວາງແຜນວັນພັກ's month
   // (a rest day is a weekday, so it's read by the weekday first).
@@ -243,9 +246,9 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
   const editableMonth = planner;
   const firstMonth = dayjs(FIRST_MONTH);
   const lastMonth = dayjs(thisMonthKey).add(PLAN_MONTHS_AHEAD, 'month');
-  // Dates picked in the month view, up to MAX_PRINT_DAYS and across a month end
-  // if need be: the table shows just those, and they're what prints. The weekly
-  // roster always reads the whole month.
+  // Dates picked in the month view, up to MAX_PRINT_DAYS (ວາງແຜນວັນພັກ:
+  // PLAN_RANGE_MAX_DAYS) and across a month end if need be: the table shows just
+  // those, and they're what prints. The weekly roster always reads the whole month.
   const [dayRange, setDayRange] = useState<[Dayjs, Dayjs] | null>(null);
   const usingRange = view === 'month' && !!dayRange;
   const rangeStart = datedWeek ? dayjs(weekMonday) : usingRange ? dayRange[0].startOf('day') : monthStart;
@@ -279,6 +282,10 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
   const [departmentFilter, setDepartmentFilter] = useState<string>();
   const [positionFilter, setPositionFilter] = useState<string>();
   const [personFilter, setPersonFilter] = useState<string>();
+  // ວາງແຜນວັນພັກ: a code / name typed (asked for 26/12/2026). Deferred, so typing
+  // stays quick while the month's grid draws again behind it.
+  const [planSearch, setPlanSearch] = useState('');
+  const deferredPlanSearch = useDeferredValue(planSearch);
   // ພິມ: what's being printed when it isn't just what's on screen (PrintPicker).
   const [printPickerOpen, setPrintPickerOpen] = useState(false);
   const { job: printJob, print: printSections } = usePrintJob();
@@ -441,15 +448,19 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     () => [...allEmployees].sort((a, b) => positionOf(a).localeCompare(positionOf(b)) || (a.employeeCode ?? '').localeCompare(b.employeeCode ?? '')),
     [allEmployees]
   );
+  const searchText = planner ? deferredPlanSearch.trim().toLowerCase() : '';
   const rows = useMemo(
     () =>
       sortedEmployees.filter(
         (e) =>
           (!departmentFilter || idOf(e.department) === departmentFilter) &&
           (!positionFilter || idOf(e.position) === positionFilter) &&
-          (!personFilter || e._id === personFilter)
+          (!personFilter || e._id === personFilter) &&
+          (!searchText ||
+            `${e.firstName ?? ''} ${e.lastName ?? ''}`.toLowerCase().includes(searchText) ||
+            (e.employeeCode ?? '').toLowerCase().includes(searchText))
       ),
-    [sortedEmployees, departmentFilter, positionFilter, personFilter]
+    [sortedEmployees, departmentFilter, positionFilter, personFilter, searchText]
   );
   // Whose days are worked out: those shown — or everyone while ພິມ prints
   // departments beyond them.
@@ -561,17 +572,24 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     const back = dayjs().subtract(PLAN_DAYS_BACK, 'day').format('YYYY-MM-DD');
     return back > FIRST_MONTH ? back : FIRST_MONTH;
   }, []);
-  const monthFirstPlanDay = monthKey > earliestPlanDay ? monthKey : earliestPlanDay;
-  // The day a move starts: today on this month, the 1st on another, unless
-  // another day of the month is picked.
-  const firstPlanDay = monthKey === thisMonthKey ? todayKey : monthFirstPlanDay;
-  const [startPick, setStartPick] = useState<{ month: string; start: string } | null>(null);
-  const planStart = editableMonth ? (startPick?.month === monthKey && startPick.start >= monthFirstPlanDay ? startPick.start : firstPlanDay) : null;
+  // The days shown — the month, or the dates picked — and the earliest of them
+  // a move may start on.
+  const viewKey = `${startKey}_${endKey}`;
+  const viewFirstPlanDay = startKey > earliestPlanDay ? startKey : earliestPlanDay;
+  // The day a move starts: today when it's shown, else the first day shown,
+  // unless another day shown is picked.
+  const firstPlanDay = todayKey >= startKey && todayKey <= endKey ? todayKey : viewFirstPlanDay;
+  const [startPick, setStartPick] = useState<{ view: string; start: string } | null>(null);
+  const planStart = editableMonth
+    ? startPick?.view === viewKey && startPick.start >= viewFirstPlanDay && startPick.start <= endKey
+      ? startPick.start
+      : firstPlanDay
+    : null;
   const backdatedPlan = !!planStart && planStart < todayKey;
   const planStartOptions = useMemo(
     () =>
-      Array.from({ length: dayjs(monthKey).daysInMonth() }, (_, i) => dayjs(monthKey).add(i, 'day'))
-        .filter((d) => d.format('YYYY-MM-DD') >= monthFirstPlanDay)
+      rangeDays
+        .filter((d) => d.format('YYYY-MM-DD') >= viewFirstPlanDay)
         .map((d) => {
           const key = d.format('YYYY-MM-DD');
           return {
@@ -579,7 +597,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
             label: `${WEEKDAY_OPTIONS[d.day()].label} ${d.format('DD/MM')}${key === todayKey ? ' (ມື້ນີ້)' : key < todayKey ? ' · ຍ້ອນຫຼັງ' : ''}`,
           };
         }),
-    [monthKey, monthFirstPlanDay, todayKey]
+    [rangeDays, viewFirstPlanDay, todayKey]
   );
   const plan = useRestDayPlanSchedule(planStart);
   const planRef = useRef(plan);
@@ -593,31 +611,50 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan.rowsByEmployee]);
   const employeeById = useMemo(() => new Map(allEmployees.map((e) => [e._id, e])), [allEmployees]);
-  // Another month (kept between FIRST_MONTH and lastMonth) with picks not saved
-  // yet: asked first, they don't carry over.
+  // Other days shown with picks not saved yet: asked first, they don't carry over.
+  // One question at a time — dates typed into ຈາກວັນທີ – ຫາວັນທີ change it on
+  // each date: the latest one is what's asked.
+  const leaveAsk = useRef<{ destroy: () => void } | null>(null);
+  const leavePicks = (go: () => void, okText: string) => {
+    const unsaved = Object.keys(planDraft.all()).length;
+    if (!unsaved) {
+      go();
+      return;
+    }
+    leaveAsk.current?.destroy();
+    leaveAsk.current = Modal.confirm({
+      title: `ຖິ້ມການແກ້ໄຂ ${unsaved} ຄົນທີ່ຍັງບໍ່ໄດ້ບັນທຶກ?`,
+      okText,
+      cancelText: 'ບໍ່',
+      onOk: () => {
+        leaveAsk.current = null;
+        planDraft.clear();
+        go();
+      },
+      onCancel: () => {
+        leaveAsk.current = null;
+      },
+    });
+  };
+  // Another month (kept between FIRST_MONTH and lastMonth) — the whole of it,
+  // so dates picked go.
   const changeMonth = (month: Dayjs) => {
     let next = month.startOf('month');
     if (next.isBefore(firstMonth)) next = firstMonth;
     if (next.isAfter(lastMonth)) next = lastMonth;
-    if (next.isSame(monthStart, 'month')) return;
-    const unsaved = Object.keys(planDraft.all()).length;
-    if (!unsaved) {
-      goToMonth(next);
-      return;
-    }
-    Modal.confirm({
-      title: `ຖິ້ມການແກ້ໄຂ ${unsaved} ຄົນທີ່ຍັງບໍ່ໄດ້ບັນທຶກ?`,
-      okText: 'ຖິ້ມ ແລະ ປ່ຽນເດືອນ',
-      cancelText: 'ບໍ່',
-      onOk: () => {
-        planDraft.clear();
-        goToMonth(next);
-      },
-    });
+    if (next.isSame(monthStart, 'month') && !dayRange) return;
+    leavePicks(() => goToMonth(next), 'ຖິ້ມ ແລະ ປ່ຽນເດືອນ');
+  };
+  // ຈາກວັນທີ – ຫາວັນທີ on ວາງແຜນວັນພັກ: just those days (cleared: the month).
+  const changePlanRange = (picked: [Dayjs, Dayjs] | null) => {
+    leavePicks(() => {
+      setDayRange(picked);
+      if (picked) setMonthStart(picked[0].startOf('month'));
+    }, 'ຖິ້ມ ແລະ ປ່ຽນວັນທີ');
   };
   const afterRestChange = (effectiveDate?: string) => {
-    // Saved from 📅: show the month it starts on.
-    if (planner && effectiveDate) changeMonth(dayjs(effectiveDate));
+    // Saved from 📅: show the month it starts on, unless it's shown already.
+    if (planner && effectiveDate && (effectiveDate < startKey || effectiveDate > endKey)) changeMonth(dayjs(effectiveDate));
     refetchRestSchedule();
     if (planner) refetchComingRest();
     if (planStart) plan.refetch();
@@ -656,18 +693,18 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
     }
     let start = planStart;
     if (dateKey < planStart) {
-      if (Object.keys(planDraft.all()).length || dateKey < monthFirstPlanDay) {
+      if (Object.keys(planDraft.all()).length || dateKey < viewFirstPlanDay) {
         notify?.({
           type: 'error',
           message:
-            dateKey < monthFirstPlanDay
+            dateKey < viewFirstPlanDay
               ? `ຍ້າຍຍ້ອນຫຼັງໄດ້ແຕ່ ${dayjs(earliestPlanDay).format('DD/MM/YYYY')}`
               : `ການຍ້າຍມີຜົນແຕ່ ${dayjs(planStart).format('DD/MM')} — ຢາກໃຫ້ເລີ່ມກ່ອນນັ້ນ: ປ່ຽນ "ມີຜົນແຕ່" (ໃຊ້ກັບທຸກຄົນທີ່ເລືອກ)`,
         });
         return;
       }
       start = dateKey;
-      setStartPick({ month: monthKey, start });
+      setStartPick({ view: viewKey, start });
       notify?.({
         type: 'success',
         message: `ມີຜົນແຕ່ ${dayjs(start).format('DD/MM')}${start < todayKey ? ' (ຍ້ອນຫຼັງ — ມື້ທີ່ຜ່ານມາຈະຖືກແກ້ຕາມວັນພັກໃໝ່)' : ''} · ປ່ຽນວັນເລີ່ມໄດ້ທີ່ "ມີຜົນແຕ່"`,
@@ -1350,17 +1387,43 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
                   disabled={!monthStart.isBefore(lastMonth, 'month')}
                   onClick={() => changeMonth(monthStart.add(1, 'month'))}
                 />
-                <Button className="covers-month-today" disabled={monthKey === thisMonthKey} onClick={() => changeMonth(dayjs())}>
+                <Button className="covers-month-today" disabled={monthKey === thisMonthKey && !dayRange} onClick={() => changeMonth(dayjs())}>
                   ເດືອນນີ້
                 </Button>
               </Space>
+              <DatePicker.RangePicker
+                className="covers-plan-range"
+                format="DD/MM/YYYY"
+                placeholder={['ຈາກວັນທີ', 'ຫາວັນທີ']}
+                value={dayRange}
+                // The second date: no more than PLAN_RANGE_MAX_DAYS from the first, and
+                // within the months the page reaches.
+                disabledDate={(current, info) =>
+                  current.isBefore(firstMonth, 'day') ||
+                  current.isAfter(lastMonth.endOf('month'), 'day') ||
+                  (!!info?.from && Math.abs(current.startOf('day').diff(info.from.startOf('day'), 'day')) >= PLAN_RANGE_MAX_DAYS)
+                }
+                onChange={(dates) => {
+                  const picked = dates && dates[0] && dates[1] ? ([dates[0].startOf('day'), dates[1].startOf('day')] as [Dayjs, Dayjs]) : null;
+                  // Typed dates don't go through disabledDate.
+                  if (picked && picked[1].diff(picked[0], 'day') >= PLAN_RANGE_MAX_DAYS) {
+                    notify?.({ type: 'error', message: `ເລືອກໄດ້ບໍ່ເກີນ ${PLAN_RANGE_MAX_DAYS} ວັນ` });
+                    return;
+                  }
+                  if (picked && (picked[0].isBefore(firstMonth, 'day') || picked[1].isAfter(lastMonth.endOf('month'), 'day'))) {
+                    notify?.({ type: 'error', message: `ເລືອກໄດ້ແຕ່ ${firstMonth.format('DD/MM/YYYY')} ຫາ ${lastMonth.endOf('month').format('DD/MM/YYYY')}` });
+                    return;
+                  }
+                  changePlanRange(picked);
+                }}
+              />
               {editableMonth && canPlan && planStart && (
                 <Space size={4}>
                   <Typography.Text>ມີຜົນແຕ່</Typography.Text>
                   <Select
                     className="covers-plan-start"
                     value={planStart}
-                    onChange={(v: string) => setStartPick({ month: monthKey, start: v })}
+                    onChange={(v: string) => setStartPick({ view: viewKey, start: v })}
                     options={planStartOptions}
                     style={{ width: 170 }}
                   />
@@ -1371,7 +1434,7 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
                   ຍ້ອນຫຼັງ — ແຕ່ {dayjs(planStart).format('DD/MM')} ຫາມື້ວານຈະຖືກແກ້ຕາມວັນພັກໃໝ່ (ລຶບ ຂາດ ໃນວັນພັກໃໝ່), ກວດກ່ອນບັນທຶກ
                 </Typography.Text>
               )}
-              {canPlan && !backdatedPlan && monthKey < todayKey && (
+              {canPlan && !backdatedPlan && startKey < todayKey && (
                 <Typography.Text type="secondary" className="covers-month-note">
                   ກົດມື້ທີ່ຜ່ານມາ: ຍ້າຍຍ້ອນຫຼັງແຕ່ມື້ນັ້ນ
                 </Typography.Text>
@@ -1420,6 +1483,17 @@ export const ScheduleCoversGrid: React.FC<{ planner?: boolean }> = ({ planner = 
             />
           )}
             </>
+          )}
+          {planner && (
+            <Input
+              className="covers-search"
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="ຄົ້ນຫາລະຫັດ ຫຼື ຊື່ພະນັກງານ"
+              value={planSearch}
+              onChange={(e) => setPlanSearch(e.target.value)}
+              style={{ width: 220 }}
+            />
           )}
           <Select
             {...departmentSelect}

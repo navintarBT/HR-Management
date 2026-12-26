@@ -10,7 +10,8 @@ import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { withLocalTextFilter } from '../../utils/selectFilters';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
 import { DAYS_FORMAT, MONEY_FORMAT, periodLabelOf, useSummaryOutput, type SummaryColumn } from './summaryOutput';
-import { OUT_OF_LEAVE_COLOR, OUT_OF_LEAVE_TEXT, annualLeaveQuota, formatOverQuotaDays } from '../../utils/leaveQuota';
+import { OUT_OF_LEAVE_COLOR, OUT_OF_LEAVE_TEXT, annualLeaveQuota, formatOverQuotaDays, leaveDaysInYear } from '../../utils/leaveQuota';
+import { leaveDayKinds } from '../../utils/leaveDays';
 
 const { RangePicker } = DatePicker;
 
@@ -118,7 +119,7 @@ function useLeaveFilters() {
 // their running annual balance (which isn't month-scoped — it never resets
 // just because the list above is filtered to one month).
 export const LeaveSummaryGrid: React.FC = () => {
-  const { monthStart, monthKey, renderToolbar, matchesEmployee, search } = useLeaveFilters();
+  const { monthStart, renderToolbar, matchesEmployee, search } = useLeaveFilters();
 
   const { data: employeesData, isLoading: employeesLoading } = useList<Employee>({
     resource: 'employees',
@@ -140,33 +141,60 @@ export const LeaveSummaryGrid: React.FC = () => {
   });
   const allLeaves = leavesData?.data ?? [];
 
+  // Each leave by its own days in this month (since 26/12/2026 — one over a
+  // month or year end used to land whole in the month it starts): ລວມມື້ທີ່ລາ
+  // its days here, x1 / ປ its charged / free days here (leaveDayKinds, as
+  // ສະຫຼຸບມື້ເຮັດວຽກ counts them), the money its x1 days here's share — whole
+  // kip per month that still add up to the leave's total.
   const monthSummaryByEmployee = useMemo(() => {
     const map: Record<string, { count: number; rawDays: number; x1: number; x2: number; money: number }> = {};
+    const first = monthStart.startOf('month');
+    const last = monthStart.endOf('month');
     for (const l of allLeaves) {
-      if (dayjs(l.startDate).format('YYYY-MM') !== monthKey) continue;
+      const start = dayjs(dayjs(l.startDate).format('YYYY-MM-DD'));
+      const end = dayjs(dayjs(l.endDate).format('YYYY-MM-DD'));
+      if (end.isBefore(first, 'day') || start.isAfter(last, 'day')) continue;
       const empId = idOf(l.employee);
       if (!empId) continue;
+      const kinds = leaveDayKinds(l);
+      let rawDays = 0;
+      let x1 = 0;
+      let x2 = 0;
+      let chargedBefore = 0;
+      for (let d = start; !d.isAfter(end, 'day') && !d.isAfter(last, 'day'); d = d.add(1, 'day')) {
+        const kind = kinds.get(d.format('YYYY-MM-DD'));
+        if (d.isBefore(first, 'day')) {
+          if (kind === 'charged') chargedBefore += 1;
+          continue;
+        }
+        rawDays += 1;
+        if (kind === 'charged') x1 += 1;
+        else if (kind === 'grace') x2 += 1;
+      }
+      const total = l.deductAmountTotal ?? 0;
+      const allCharged = l.deductDaysX1 ?? 0;
+      const money = allCharged > 0 ? Math.round((total * (chargedBefore + x1)) / allCharged) - Math.round((total * chargedBefore) / allCharged) : 0;
       if (!map[empId]) map[empId] = { count: 0, rawDays: 0, x1: 0, x2: 0, money: 0 };
       map[empId].count += 1;
-      map[empId].rawDays += dayjs(l.endDate).diff(dayjs(l.startDate), 'day') + 1;
-      map[empId].x1 += l.deductDaysX1 ?? 0;
-      map[empId].x2 += l.deductDaysX2 ?? 0;
-      map[empId].money += l.deductAmountTotal ?? 0;
+      map[empId].rawDays += rawDays;
+      map[empId].x1 += x1;
+      map[empId].x2 += x2;
+      map[empId].money += money;
     }
     return map;
-  }, [allLeaves, monthKey]);
+  }, [allLeaves, monthStart]);
 
-  // Same annual-balance calculation as the detail list — approved leaves
-  // this YEAR, using billableDays (rest days don't eat into the quota).
+  // Same annual-balance calculation as the detail list — approved leaves'
+  // days in this YEAR (leaveDaysInYear: rest days don't eat into the quota,
+  // and a leave over a year end counts each day in its own year).
   const usedDaysByEmployee = useMemo(() => {
     const map: Record<string, number> = {};
     for (const l of allLeaves) {
       if (l.status !== 'approved') continue;
-      if (dayjs(l.startDate).year() !== monthStart.year()) continue;
       const empId = idOf(l.employee);
       if (!empId) continue;
-      const days = l.billableDays ?? dayjs(l.endDate).diff(dayjs(l.startDate), 'day') + 1;
-      map[empId] = (map[empId] ?? 0) + days;
+      const days = leaveDaysInYear(l, monthStart.year());
+      if (days) map[empId] = (map[empId] ?? 0) + days;
     }
     return map;
   }, [allLeaves, monthStart]);
@@ -432,19 +460,20 @@ export const LeaveDetailList: React.FC = () => {
   // ລາໄປແລ້ວຈັກມື້ / ລວມທັງໝົດ — both read from every APPROVED leave an employee
   // has this YEAR, independent of whichever month is currently being viewed
   // above (the annual balance doesn't reset just because the list is filtered
-  // to one month). Uses billableDays (server-computed, excludes any day in
+  // to one month). Counts billable days (server-computed, excludes any day in
   // the request that lands on the employee's own rest day) rather than the
   // raw date span — a rest day was never really taken off work, so it
-  // shouldn't eat into the annual leave quota either.
+  // shouldn't eat into the annual leave quota either — and only the days in
+  // this year: a leave over a year end counts each day in its own year
+  // (leaveDaysInYear, since 26/12/2026).
   const usedDaysByEmployee = useMemo(() => {
     const map: Record<string, number> = {};
     for (const l of allLeaves) {
       if (l.status !== 'approved') continue;
-      if (dayjs(l.startDate).year() !== monthStart.year()) continue;
       const empId = idOf(l.employee);
       if (!empId) continue;
-      const days = l.billableDays ?? dayjs(l.endDate).diff(dayjs(l.startDate), 'day') + 1;
-      map[empId] = (map[empId] ?? 0) + days;
+      const days = leaveDaysInYear(l, monthStart.year());
+      if (days) map[empId] = (map[empId] ?? 0) + days;
     }
     return map;
   }, [allLeaves, monthStart]);

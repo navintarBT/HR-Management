@@ -15,8 +15,9 @@ const employeeIdOf = (leave: Leave) =>
 // counts them in. Lets a leave that crosses into another month count in each
 // month only by the days that fall in it — its full totals used to land in
 // every month it touched (a 4-day leave over a month end was charged 8).
-// Its days past the year's ວັນພັກປະຈຳປີ (overQuotaDays, always its last ones)
-// are absences instead — neither kind.
+// Its days past the year's ວັນພັກປະຈຳປີ (overQuotaDays — the last ones in each
+// year it reaches, as a leave over a year end counts each day in its own
+// year) are absences instead — neither kind.
 export type LeaveDayKind = 'grace' | 'charged';
 export function leaveDayKinds(leave: Leave): Map<string, LeaveDayKind> {
   const restOverlaps = new Set([...(leave.restDayOverlaps ?? []), ...(leave.overQuotaDays ?? [])].map((o) => o.date));

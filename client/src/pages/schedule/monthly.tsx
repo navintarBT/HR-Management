@@ -12,7 +12,7 @@ import {
   useNavigation,
   useWarnAboutChange,
 } from '@refinedev/core';
-import { Table, Typography, Space, Button, Modal, Form, TimePicker, Select, Input, Popconfirm, Tooltip } from 'antd';
+import { Table, Typography, Space, Button, Modal, Form, TimePicker, Select, Input, Popconfirm, Tooltip, Alert, Radio } from 'antd';
 import { LeftOutlined, RightOutlined, CalendarOutlined, ScheduleOutlined, SearchOutlined, UserSwitchOutlined } from '@ant-design/icons';
 import dayjs, { Dayjs } from 'dayjs';
 import type {
@@ -89,6 +89,24 @@ const restDaysLabel = (days: number[]) =>
         .map((d) => WEEKDAY_OPTIONS[d].label)
         .join(', ')
     : 'ບໍ່ມີວັນພັກປະຈຳ';
+
+// ພັກສະເພາະອາທິດ (asked for 26/12/2026): a day set as ພັກ may stand in for
+// that week's recurring rest day, which is then worked that week only — the
+// recurring rest day itself stays as it is. The two rows say so in their notes,
+// each naming the other's date (DD/MM/YYYY), so ຄືນຄ່າປົກກະຕິ on either puts
+// both back.
+const WEEK_SWAP_REST_NOTE = 'ພັກແທນວັນພັກປະຈຳ';
+const WEEK_SWAP_WORK_NOTE = 'ຍົກເລີກວັນພັກປະຈຳສະເພາະອາທິດນີ້';
+const isWeekSwapNote = (note?: string) => !!note && (note.startsWith(WEEK_SWAP_REST_NOTE) || note.startsWith(WEEK_SWAP_WORK_NOTE));
+const weekSwapOtherDay = (note?: string) => {
+  const m = note?.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : undefined;
+};
+// The Monday of dateKey's week — rest days are counted Monday first.
+const mondayOf = (dateKey: string) => {
+  const d = dayjs(dateKey);
+  return d.subtract((d.day() + 6) % 7, 'day').format('YYYY-MM-DD');
+};
 
 // A linked category is a live reference (unlike Shift.category, a one-time
 // prefill) — editing the category's time later shows up here immediately for
@@ -432,16 +450,21 @@ export const MonthlyScheduleGrid: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing]);
 
-  const { mutate: createShift, isLoading: creating } = useCreate();
-  const { mutate: updateShift, isLoading: updating } = useUpdate();
-  const { mutate: deleteShift, isLoading: deleting } = useDelete();
+  const { mutate: createShift, mutateAsync: createShiftAsync, isLoading: creating } = useCreate();
+  const { mutate: updateShift, mutateAsync: updateShiftAsync, isLoading: updating } = useUpdate();
+  const { mutate: deleteShift, mutateAsync: deleteShiftAsync, isLoading: deleting } = useDelete();
   const invalidate = useInvalidate();
   const { open: notify } = useNotification();
-  const saving = creating || updating || deleting;
 
   const [choice, setChoice] = useState<'rest' | 'time' | 'cover' | 'editCover' | 'substitute' | 'shiftChange' | null>(null);
+  // ພັກສະເພາະອາທິດ: the recurring rest day picked to be worked instead, or
+  // 'none' (rest on both).
+  const [weekSwapPick, setWeekSwapPick] = useState<string>();
+  const [weekSwapSaving, setWeekSwapSaving] = useState(false);
+  const saving = creating || updating || deleting || weekSwapSaving;
   useEffect(() => {
     setChoice(null);
+    setWeekSwapPick(undefined);
   }, [editing?.employee._id, editing?.dateKey]);
 
   const closeModal = () => {
@@ -517,14 +540,6 @@ export const MonthlyScheduleGrid: React.FC = () => {
     }
   };
 
-  const handleSetRest = () => {
-    if (!editing) return;
-    upsertOverride(
-      { employee: editing.employee._id, date: editing.dateKey, status: 'rest' },
-      `ຕັ້ງ ${personLabel(editing.employee)} ເປັນວັນພັກ ວັນທີ ${shortDate(editing.dateKey)}`
-    );
-  };
-
   const editingCovered =
     editingOverride && typeof editingOverride.coveringFor === 'object' && editingOverride.coveringFor ? editingOverride.coveringFor : undefined;
 
@@ -533,6 +548,133 @@ export const MonthlyScheduleGrid: React.FC = () => {
     !!editing &&
     restrictedDaysForEditing.includes(dayjs(editing.dateKey).day()) &&
     !hasApprovedLeaveOn(editing.employee._id, editing.dateKey);
+
+  // ພັກສະເພາະອາທິດ — asked when a work day is set as ພັກ: that week's
+  // recurring rest days still to be had (no row of their own that day, no leave,
+  // employed, a regular time to work) may be worked instead. The week is read
+  // for this one person on its own: it may reach into the month before or after.
+  const dayLabel = (dateKey: string) => `${WEEKDAY_OPTIONS[dayjs(dateKey).day()].label} ${shortDate(dateKey)}`;
+  const weekSwapAsked = !!editing && choice === 'rest' && editingCell?.kind === 'work' && !editingCovered;
+  const weekStartKey = editing ? mondayOf(editing.dateKey) : undefined;
+  const weekEndKey = weekStartKey ? dayjs(weekStartKey).add(6, 'day').format('YYYY-MM-DD') : undefined;
+  // Also read for ຄືນຄ່າປົກກະຕິ on a row of a swap, to find its other day.
+  const weekShiftsWanted = weekSwapAsked || isWeekSwapNote(editingOverride?.note);
+  const { data: weekShiftsData, isFetching: weekShiftsLoading } = useList<Shift>({
+    resource: 'shifts',
+    filters: [
+      { field: 'employee', operator: 'eq', value: editing?.employee._id },
+      { field: 'date', operator: 'gte', value: weekStartKey },
+      { field: 'date', operator: 'lte', value: weekEndKey },
+    ],
+    pagination: { pageSize: 100 },
+    queryOptions: { enabled: weekShiftsWanted },
+  });
+  const { data: weekRestData, isFetching: weekRestLoading } = useCustom<RestDayScheduleRow[]>({
+    url: `${API_URL}/rest-day-history/schedule`,
+    method: 'get',
+    config: { query: { from: weekStartKey, to: weekEndKey } },
+    queryOptions: { enabled: weekSwapAsked },
+  });
+  const { data: weekLeavesData, isFetching: weekLeavesLoading } = useList<Leave>({
+    resource: 'leaves',
+    filters: [
+      { field: 'status', operator: 'eq', value: 'approved' },
+      { field: 'employee', operator: 'eq', value: editing?.employee._id },
+      { field: 'from', operator: 'eq', value: weekStartKey },
+      { field: 'to', operator: 'eq', value: weekEndKey },
+    ],
+    pagination: { pageSize: 50, mode: 'server' },
+    queryOptions: { enabled: weekSwapAsked },
+  });
+  const weekSwapLoading = weekSwapAsked && (weekShiftsLoading || weekRestLoading || weekLeavesLoading);
+  const weekSwapCandidates: { dateKey: string; start: string; end: string }[] = [];
+  if (weekSwapAsked && editing && weekStartKey) {
+    const emp = editing.employee;
+    const restRows = groupRestRowsByEmployee(weekRestData?.data).get(emp._id);
+    const weekLeaves = leaveDayIndex(weekLeavesData?.data ?? []);
+    const hiredOn = emp.hireDate ? dayjs(emp.hireDate).format('YYYY-MM-DD') : undefined;
+    const leftOn = emp.terminationDate ? dayjs(emp.terminationDate).format('YYYY-MM-DD') : undefined;
+    for (let i = 0; i < 7; i++) {
+      const dateKey = dayjs(weekStartKey).add(i, 'day').format('YYYY-MM-DD');
+      if (dateKey === editing.dateKey) continue;
+      if ((hiredOn && dateKey < hiredOn) || (leftOn && dateKey > leftOn)) continue;
+      if (!restDaysOn(restRows, emp.defaultRestDay, dateKey).includes(dayjs(dateKey).day())) continue;
+      if ((weekShiftsData?.data ?? []).some((sh) => sh.date === dateKey && sh.status !== 'cancelled')) continue;
+      if (weekLeaves.has(`${emp._id}_${dateKey}`) || substitutedByEmpDate[`${emp._id}_${dateKey}`]) continue;
+      const time = regularTimeOn(emp, dateKey);
+      if (!time) continue;
+      weekSwapCandidates.push({ dateKey, start: time.start, end: time.end });
+    }
+  }
+  const weekSwapAnswered = weekSwapPick === 'none' || weekSwapCandidates.some((c) => c.dateKey === weekSwapPick);
+  // The other day of the swap the row being edited belongs to, if it's one.
+  const weekSwapPair =
+    editing && editingOverride && isWeekSwapNote(editingOverride.note)
+      ? (weekShiftsData?.data ?? []).find(
+          (sh) =>
+            sh._id !== editingOverride._id &&
+            sh.date === weekSwapOtherDay(editingOverride.note) &&
+            weekSwapOtherDay(sh.note) === editingOverride.date &&
+            (editingOverride.status === 'rest' ? sh.status === 'scheduled' && sh.note?.startsWith(WEEK_SWAP_WORK_NOTE) : sh.status === 'rest' && sh.note?.startsWith(WEEK_SWAP_REST_NOTE))
+        )
+      : undefined;
+
+  const handleSetRest = async () => {
+    if (!editing) return;
+    const emp = editing.employee;
+    const restMessage = `ຕັ້ງ ${personLabel(emp)} ເປັນວັນພັກ ວັນທີ ${shortDate(editing.dateKey)}`;
+    const cancelDay = weekSwapCandidates.find((c) => c.dateKey === weekSwapPick);
+    if (!cancelDay) {
+      // A row that was one side of a swap stops saying so.
+      upsertOverride(
+        { employee: emp._id, date: editing.dateKey, status: 'rest', ...(isWeekSwapNote(editingOverride?.note) ? { note: '' } : {}) },
+        restMessage
+      );
+      return;
+    }
+    setWeekSwapSaving(true);
+    let restDate: string | undefined;
+    try {
+      const restValues = { employee: emp._id, date: editing.dateKey, status: 'rest', note: `${WEEK_SWAP_REST_NOTE} ${dayLabel(cancelDay.dateKey)}` };
+      // Two saves in a row: only the second reloads the grid — a reload after
+      // the first would still be on its way when the second is done, and the
+      // second's would wait for it, showing the grid without the second.
+      const res = editingOverride
+        ? await updateShiftAsync({ resource: 'shifts', id: editingOverride._id, values: restValues, successNotification: false, invalidates: [] })
+        : await createShiftAsync({ resource: 'shifts', values: restValues, successNotification: false, invalidates: [] });
+      restDate = (res?.data as { date?: string } | undefined)?.date ?? editing.dateKey;
+      await createShiftAsync({
+        resource: 'shifts',
+        values: {
+          employee: emp._id,
+          position: idOf(emp.position),
+          date: cancelDay.dateKey,
+          status: 'scheduled',
+          startTime: cancelDay.start,
+          endTime: cancelDay.end,
+          note: `${WEEK_SWAP_WORK_NOTE} — ພັກ ${dayLabel(restDate)} ແທນ`,
+        },
+        successNotification: false,
+      });
+      onSaved(
+        `${restMessage}${restDate !== editing.dateKey ? ` (ລະບົບເລື່ອນໄປ ${shortDate(restDate)} ເນື່ອງຈາກຂໍ້ຈຳກັດວັນພັກຂອງຕຳແໜ່ງ)` : ''} — ` +
+          `ຍົກເລີກວັນພັກປະຈຳ ${dayLabel(cancelDay.dateKey)} (ມາເຮັດວຽກ ${cancelDay.start}-${cancelDay.end}) · ວັນພັກປະຈຳຍັງເປັນ ${restDaysLabel(restDaysFor(emp, editing.dateKey))} ຄືເກົ່າ`
+      );
+    } catch {
+      // The failed save has shown its own error. The ພັກ in, its other day not:
+      // say what's left to do.
+      if (restDate) {
+        invalidate({ resource: 'shifts', invalidates: ['list'] });
+        notify?.({
+          type: 'error',
+          message: `ຕັ້ງວັນພັກ ${shortDate(restDate)} ແລ້ວ ແຕ່ຍົກເລີກວັນພັກປະຈຳ ${dayLabel(cancelDay.dateKey)} ບໍ່ສຳເລັດ — ກະລຸນາກຳນົດເວລາພິເສດໃຫ້ມື້ນັ້ນເອງ`,
+        });
+        closeModal();
+      }
+    } finally {
+      setWeekSwapSaving(false);
+    }
+  };
 
   const handleSaveTime = () => {
     if (!editing) return;
@@ -660,12 +802,33 @@ export const MonthlyScheduleGrid: React.FC = () => {
     );
   };
 
-  const handleRevert = () => {
+  const handleRevert = async () => {
     if (!editingOverride || !editing) return;
-    deleteShift(
-      { resource: 'shifts', id: editingOverride._id },
-      { onSuccess: () => onSaved(`ຄືນຄ່າປົກກະຕິແລ້ວ ${personLabel(editing.employee)} ວັນທີ ${shortDate(editing.dateKey)}`) }
-    );
+    const pair = weekSwapPair;
+    if (!pair) {
+      deleteShift(
+        { resource: 'shifts', id: editingOverride._id },
+        { onSuccess: () => onSaved(`ຄືນຄ່າປົກກະຕິແລ້ວ ${personLabel(editing.employee)} ວັນທີ ${shortDate(editing.dateKey)}`) }
+      );
+      return;
+    }
+    // ພັກສະເພາະອາທິດ: both days go back — the ພັກ and the recurring rest day
+    // that was worked for it.
+    setWeekSwapSaving(true);
+    try {
+      // Only the second reloads the grid (as in handleSetRest).
+      await deleteShiftAsync({ resource: 'shifts', id: editingOverride._id, successNotification: false, invalidates: [] });
+      await deleteShiftAsync({ resource: 'shifts', id: pair._id, successNotification: false });
+      onSaved(
+        `ຄືນຄ່າປົກກະຕິແລ້ວ ${personLabel(editing.employee)} ວັນທີ ${shortDate(editing.dateKey)} ແລະ ${shortDate(pair.date)} — ` +
+          `${dayLabel(editingOverride.status === 'rest' ? pair.date : editing.dateKey)} ກັບເປັນວັນພັກປະຈຳຄືເກົ່າ`
+      );
+    } catch {
+      // The failed delete has shown its own error; the first may be gone.
+      invalidate({ resource: 'shifts', invalidates: ['list'] });
+    } finally {
+      setWeekSwapSaving(false);
+    }
   };
 
   // Only offered to people under the ມາບໍ່ປົກກະຕິ rule (see ຕັ້ງຄ່າມາບໍ່ປົກກະຕິ —
@@ -1018,6 +1181,11 @@ export const MonthlyScheduleGrid: React.FC = () => {
               `ປັດຈຸບັນ: ${editingCell.info ? `${leaveDayLabel(editingCell.info)} — ${leaveDayTitle(editingCell.info)}` : 'ລາ'} (ມີໃບລາອະນຸມັດແລ້ວຄຸມມື້ນີ້)`}
             {editingCovered && `ປັດຈຸບັນ: ໄປເຮັດແທນ ${personLabel(editingCovered)} (${editingOverride?.startTime}-${editingOverride?.endTime})`}
           </Typography.Text>
+          {isWeekSwapNote(editingOverride?.note) && (
+            <Typography.Text className="week-rest-swap-note" style={{ color: '#722ed1' }}>
+              {editingOverride?.note}
+            </Typography.Text>
+          )}
 
           {choice === null ? (
             <Space direction="vertical" size={10} style={{ width: '100%' }}>
@@ -1086,8 +1254,8 @@ export const MonthlyScheduleGrid: React.FC = () => {
                 />
               )}
               {editingOverride && (
-                <Button type="link" onClick={handleRevert} loading={saving} style={{ paddingLeft: 0 }}>
-                  ຄືນຄ່າປົກກະຕິ
+                <Button type="link" className="schedule-revert" onClick={handleRevert} loading={saving} style={{ paddingLeft: 0 }}>
+                  {weekSwapPair ? `ຄືນຄ່າປົກກະຕິ (ທັງ ${shortDate(editing!.dateKey)} ແລະ ${shortDate(weekSwapPair.date)})` : 'ຄືນຄ່າປົກກະຕິ'}
                 </Button>
               )}
               {editingPendingShiftChange && (
@@ -1111,11 +1279,45 @@ export const MonthlyScheduleGrid: React.FC = () => {
               </Button>
 
               {choice === 'rest' && editing && (
-                <Space direction="vertical">
+                <Space direction="vertical" style={{ width: '100%' }}>
                   <Typography.Text>
                     ຕັ້ງ {personLabel(editing.employee)} ເປັນວັນພັກ ວັນທີ {shortDate(editing.dateKey)}
                   </Typography.Text>
-                  <Button type="primary" onClick={handleSetRest} loading={saving} disabled={isEditingDateRestDayBlocked}>
+                  {weekSwapCandidates.length > 0 && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      className="week-rest-swap"
+                      message={`ອາທິດດຽວກັນ (${dayjs(weekStartKey).format('DD/MM')} – ${dayjs(weekEndKey).format('DD/MM')}) ມີວັນພັກປະຈຳ ${weekSwapCandidates.map((c) => dayLabel(c.dateKey)).join(', ')} — ຍົກເລີກວັນພັກປະຈຳມື້ນັ້ນບໍ່?`}
+                      description={
+                        <Space direction="vertical" size={6}>
+                          <Radio.Group value={weekSwapPick} onChange={(e) => setWeekSwapPick(e.target.value)}>
+                            <Space direction="vertical" size={4}>
+                              {weekSwapCandidates.map((c) => (
+                                <Radio key={c.dateKey} value={c.dateKey}>
+                                  ຍົກເລີກ {dayLabel(c.dateKey)} — ໃຫ້ມາເຮັດວຽກ {c.start}-{c.end}
+                                  {c.dateKey < todayKey && (
+                                    <Typography.Text type="warning"> (ຜ່ານມາແລ້ວ — ຖ້າມື້ນັ້ນບໍ່ໄດ້ມາວຽກ ຈະເປັນ ຂາດ)</Typography.Text>
+                                  )}
+                                </Radio>
+                              ))}
+                              <Radio value="none">ບໍ່ຍົກເລີກ — ພັກທັງສອງມື້</Radio>
+                            </Space>
+                          </Radio.Group>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            ປ່ຽນສະເພາະອາທິດນີ້ — ວັນພັກປະຈຳຍັງເປັນ {restDaysLabel(restDaysFor(editing.employee, editing.dateKey))} ຄືເກົ່າ
+                          </Typography.Text>
+                        </Space>
+                      }
+                    />
+                  )}
+                  <Button
+                    type="primary"
+                    className="week-rest-confirm"
+                    onClick={handleSetRest}
+                    loading={saving || weekSwapLoading}
+                    disabled={isEditingDateRestDayBlocked || weekSwapLoading || (weekSwapCandidates.length > 0 && !weekSwapAnswered)}
+                  >
                     ຢືນຢັນວັນພັກ
                   </Button>
                 </Space>

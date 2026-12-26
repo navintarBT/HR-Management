@@ -575,7 +575,8 @@ router.patch('/:id', authenticate, requireRole('admin'), async (req, res, next) 
     }
 
     // A new ວັນພັກປະຈຳປີ moves which of this year's leave days run past it
-    // (leaveDeduction.js). Earlier years' leaves are left as they were.
+    // (leaveDeduction.js). Earlier years' leaves are left as they were — but
+    // one over the year end into this year is worked out again, whole.
     if ('annualLeaveDays' in employeePayload && (employeePayload.annualLeaveDays ?? null) !== (current.annualLeaveDays ?? null)) {
       await runAfterSave('recompute leaves after a ວັນພັກປະຈຳປີ change', () =>
         recomputeLeavesAfterQuotaChange(item._id, new Date(new Date().getFullYear(), 0, 1), 'ວັນພັກປະຈຳປີປ່ຽນ')

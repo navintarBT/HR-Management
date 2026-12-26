@@ -1,21 +1,51 @@
 const Employee = require('../models/Employee');
 const AttendanceDaily = require('../models/AttendanceDaily');
+const NoAbsenceDate = require('../models/NoAbsenceDate');
 
-// The deduction tier an absence costs — ວັນຫ້າມຂາດ for its weekday, else
-// ມື້ທຳມະດາ; X2/X3, or null when neither is configured. The employee's own
-// override replaces the position's entirely (same precedence as
-// restDayRules.js's mergeRestDayRule). This used to be worked out live in the
+const TIER_RANK = { X2: 2, X3: 3 };
+const heavier = (a, b) => ((TIER_RANK[b] ?? 0) > (TIER_RANK[a] ?? 0) ? b : a);
+
+// ວັນຫ້າມຂາດ by date (models/NoAbsenceDate.js) over [fromKey, toKey], by date —
+// what severityUnderRules reads them from.
+async function loadDateRules(fromKey, toKey) {
+  const rows = await NoAbsenceDate.find({ date: { $gte: fromKey, $lte: toKey } }, 'date severity allPositions positions').lean();
+  const byDate = new Map();
+  for (const r of rows) (byDate.get(r.date) ?? byDate.set(r.date, []).get(r.date)).push(r);
+  return byDate;
+}
+
+// The heaviest tier the date rules on dateKey put on this employee's position.
+function dateRuleSeverity(employee, dateKey, dateRules) {
+  const rules = dateRules?.get(dateKey);
+  if (!rules?.length) return null;
+  const position = employee.position;
+  const positionId = position ? String(position._id ?? position) : '';
+  let tier = null;
+  for (const r of rules) {
+    if (r.allPositions || (positionId && (r.positions ?? []).some((p) => String(p) === positionId))) tier = heavier(tier, r.severity);
+  }
+  return tier;
+}
+
+// The deduction tier an absence costs — ວັນຫ້າມຂາດ for its date
+// (`dateRules`, from loadDateRules) or its weekday, the heavier of the two
+// when both apply, else ມື້ທຳມະດາ; X2/X3, or null when none is configured.
+// For the weekday rule the employee's own override replaces the position's
+// entirely (same precedence as restDayRules.js's mergeRestDayRule); a date
+// rule goes by position. This used to be worked out live in the
 // browser on every page load, from the CURRENT rules and position — so a rule
 // change or a move to another position quietly rewrote what every past
 // absence had cost, months already paid included. It's now locked onto the
 // absence when it's recorded (models/AttendanceDaily.js) and only changed on
 // purpose (reapplyAbsenceSeverity below).
-function severityUnderRules(employee, dateKey) {
+function severityUnderRules(employee, dateKey, dateRules) {
   const position = employee.position && typeof employee.position === 'object' ? employee.position : null;
   const dow = new Date(`${dateKey}T00:00:00`).getDay();
   const noAbsenceDays = employee.noAbsenceDays?.length ? employee.noAbsenceDays : position?.noAbsenceDays ?? [];
   const noAbsenceSeverity = employee.noAbsenceSeverity ?? position?.noAbsenceSeverity;
-  if (noAbsenceDays.includes(dow) && noAbsenceSeverity) return noAbsenceSeverity;
+  const byWeekday = noAbsenceDays.includes(dow) && noAbsenceSeverity ? noAbsenceSeverity : null;
+  const byDate = dateRuleSeverity(employee, dateKey, dateRules);
+  if (byWeekday || byDate) return heavier(byWeekday, byDate);
   return employee.ordinaryAbsenceSeverity ?? position?.ordinaryAbsenceSeverity ?? null;
 }
 
@@ -40,8 +70,11 @@ async function severityFieldsForAbsence(employeeId, dateKey) {
       absenceSeverityByEmail: existing.absenceSeverityByEmail ?? null,
     };
   }
-  const employee = await Employee.findById(employeeId, RULE_FIELDS).populate('position', POSITION_RULE_FIELDS).lean();
-  return { absenceSeverity: employee ? severityUnderRules(employee, dateKey) : null, absenceSeveritySetAt: new Date(), absenceSeverityByEmail: null };
+  const [employee, dateRules] = await Promise.all([
+    Employee.findById(employeeId, RULE_FIELDS).populate('position', POSITION_RULE_FIELDS).lean(),
+    loadDateRules(dateKey, dateKey),
+  ]);
+  return { absenceSeverity: employee ? severityUnderRules(employee, dateKey, dateRules) : null, absenceSeveritySetAt: new Date(), absenceSeverityByEmail: null };
 }
 
 // One employee with the fields severityUnderRules reads (leaveDeduction.js
@@ -62,6 +95,8 @@ async function lockUnlockedAbsences() {
   const rows = await AttendanceDaily.find({ status: 'absent', absenceSeveritySetAt: null }, 'employee date').lean();
   if (!rows.length) return 0;
   const byId = await loadEmployeesById({ _id: { $in: [...new Set(rows.map((r) => String(r.employee)))] } });
+  const dates = rows.map((r) => r.date).sort();
+  const dateRules = await loadDateRules(dates[0], dates[dates.length - 1]);
   const now = new Date();
   await AttendanceDaily.bulkWrite(
     rows.map((r) => {
@@ -69,7 +104,7 @@ async function lockUnlockedAbsences() {
       return {
         updateOne: {
           filter: { _id: r._id },
-          update: { $set: { absenceSeverity: employee ? severityUnderRules(employee, r.date) : null, absenceSeveritySetAt: now } },
+          update: { $set: { absenceSeverity: employee ? severityUnderRules(employee, r.date, dateRules) : null, absenceSeveritySetAt: now } },
         },
       };
     })
@@ -92,11 +127,12 @@ async function reapplyAbsenceSeverity({ from, to, employeeIds, positionIds, appl
     { status: 'absent', date: { $gte: from, $lte: to }, employee: { $in: [...byId.keys()] } },
     'employee date absenceSeverity'
   ).lean();
+  const dateRules = await loadDateRules(from, to);
 
   const changes = [];
   for (const r of rows) {
     const employee = byId.get(String(r.employee));
-    const next = severityUnderRules(employee, r.date);
+    const next = severityUnderRules(employee, r.date, dateRules);
     const current = r.absenceSeverity ?? null;
     if (next === current) continue;
     changes.push({
@@ -125,4 +161,4 @@ async function reapplyAbsenceSeverity({ from, to, employeeIds, positionIds, appl
   return changes;
 }
 
-module.exports = { severityUnderRules, severityFieldsForAbsence, loadRuleEmployee, lockUnlockedAbsences, reapplyAbsenceSeverity, CLEARED_SEVERITY };
+module.exports = { severityUnderRules, severityFieldsForAbsence, loadRuleEmployee, loadDateRules, lockUnlockedAbsences, reapplyAbsenceSeverity, CLEARED_SEVERITY };

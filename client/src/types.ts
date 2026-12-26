@@ -562,6 +562,17 @@ export interface Holiday {
   name: string; // occasion, e.g. "ວັນປີໃໝ່"
 }
 
+// ວັນຫ້າມຂາດ by calendar date (server/src/models/NoAbsenceDate.js): an absence
+// on `date` costs `severity` for everyone in `positions`, or everyone at all.
+export interface NoAbsenceDate {
+  _id: string;
+  date: string; // YYYY-MM-DD
+  severity: 'X2' | 'X3';
+  allPositions?: boolean;
+  positions?: (string | Position)[];
+  note?: string;
+}
+
 export type ShiftSwapStatus = 'pending' | 'approved' | 'rejected';
 
 export interface ShiftSwapRequest {

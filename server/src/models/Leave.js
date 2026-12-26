@@ -42,7 +42,8 @@ const leaveSchema = new mongoose.Schema(
     ],
     // The days of this request past the year's ວັນພັກປະຈຳປີ (Employee
     // .annualLeaveDays, 15 when blank), counted in date order over the
-    // year's approved leaves (asked for 2026-12-15). They're absences, not
+    // year's approved leaves (asked for 2026-12-15) — each day against the
+    // year it falls in, for a leave over a year end (26/12/2026). They're absences, not
     // leave: not in deductDaysX1/X2, charged at `severity` — the ວັນຫ້າມຂາດ /
     // ມື້ທຳມະດາ tier (utils/absenceSeverity.js), locked when the day first
     // went over, like an absence's. Worked out in computeDeductionFields.

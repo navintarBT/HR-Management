@@ -26,6 +26,7 @@ import { groupRestRowsByEmployee, restDaysOn } from '../../utils/restDays';
 import { ALL_EMPLOYEES_PAGE_SIZE } from '../../utils/listLimits';
 import { leaveDayIndex, leaveDayLabel, leaveDayTitle } from '../../utils/leaveDays';
 import { worksNights } from '../../utils/substituteRule';
+import { severityUnderRules, useNoAbsenceDates, type DateRulesByDate } from '../../utils/absenceRules';
 import { ScanEvidenceView } from '../../components/ScanEvidenceView';
 import { downloadCsv, downloadXlsx, type SheetSpec } from '../../utils/exportSheet';
 import { PrintPickerModal, groupBySection, pickedScope, positionRows, sectionHeading, type PrintSection } from '../../components/PrintPicker';
@@ -42,19 +43,10 @@ function idOf(value: unknown) {
 // onto the absence when it was recorded wins (server/src/utils/
 // absenceSeverity.js) — today's rules are only a fallback for one not locked
 // yet, so a rule change or position move can't rewrite a past absence here.
-function absentSeverity(emp: Employee, day: Dayjs, row: AttendanceDaily): 'X2' | 'X3' | null {
+function absentSeverity(emp: Employee, day: Dayjs, row: AttendanceDaily, dateRules: DateRulesByDate): 'X2' | 'X3' | null {
   if (row.absenceSeveritySetAt) return row.absenceSeverity ?? null;
-  const position = emp.position && typeof emp.position === 'object' ? emp.position : undefined;
-  const dow = day.day();
-  // The employee's own override (ຕັ້ງຄ່າສະເພາະລາຍບຸກຄົນ) fully replaces the
-  // position's noAbsenceDays/noAbsenceSeverity when set — same precedence as
-  // the server's mergeRestDayRule in restDayRules.js.
-  const noAbsenceDays = emp.noAbsenceDays?.length ? emp.noAbsenceDays : position?.noAbsenceDays ?? [];
-  const noAbsenceSeverity = emp.noAbsenceSeverity ?? position?.noAbsenceSeverity;
-  // An explicit ວັນຫ້າມຂາດ severity wins when set — it's the more
-  // deliberately configured value for this specific day.
-  if (noAbsenceDays.includes(dow) && noAbsenceSeverity) return noAbsenceSeverity;
-  return emp.ordinaryAbsenceSeverity ?? position?.ordinaryAbsenceSeverity ?? null;
+  // ວັນຫ້າມຂາດ by date or weekday (the heavier), else ມື້ທຳມະດາ — utils/absenceRules.ts.
+  return severityUnderRules(emp, day.format('YYYY-MM-DD'), dateRules);
 }
 
 const { RangePicker } = DatePicker;
@@ -285,6 +277,7 @@ const AttendanceSummaryGrid: React.FC = () => {
   // Real Shift overrides (a one-off personal rest day, or a company holiday)
   // don't create an AttendanceDaily row — nothing was scanned — so they need
   // their own lookup, checked before falling back to the weekly default.
+  const noAbsenceDates = useNoAbsenceDates(rangeStartKey, rangeEndKey);
   const { data: shiftsData } = useList<Shift>({
     resource: 'shifts',
     filters: [
@@ -626,7 +619,7 @@ const AttendanceSummaryGrid: React.FC = () => {
         ? CELL_STYLE[row.status]
         : undefined;
     if (style) {
-      const severity = row!.status === 'absent' ? absentSeverity(emp, day, row!) : null;
+      const severity = row!.status === 'absent' ? absentSeverity(emp, day, row!, noAbsenceDates) : null;
       // Still ລາ — the leave decides — but scanned anyway, so HR
       // checks it and corrects the leave if they really came in.
       const scannedOnLeave = row!.status === 'leave' && !!(row!.firstIn || row!.lastOut);

@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
+import dayjs, { type Dayjs } from 'dayjs';
 import { List, useSelect } from '@refinedev/antd';
-import { useList, useUpdate, useInvalidate, useNotification } from '@refinedev/core';
-import { Table, Switch, Select, Input, Space, Typography, Popconfirm, Button, Modal, Form } from 'antd';
-import { SearchOutlined, PlusOutlined, DeleteOutlined } from '@ant-design/icons';
-import type { Department, Employee, Position } from '../../types';
+import { useList, useCreate, useUpdate, useDelete, useInvalidate, useNotification } from '@refinedev/core';
+import { Table, Switch, Select, Input, Space, Typography, Popconfirm, Button, Modal, Form, DatePicker, Radio, Tag, Tooltip } from 'antd';
+import { SearchOutlined, PlusOutlined, DeleteOutlined, EditOutlined } from '@ant-design/icons';
+import type { Department, Employee, NoAbsenceDate, Position } from '../../types';
 import { followsIrregularRule, hasRegularShift, worksNights } from '../../utils/substituteRule';
 import { useTableStickyOffset } from '../../hooks/useTableStickyOffset';
 import { WEEKDAY_OPTIONS } from '../../utils/weekdays';
@@ -1301,6 +1302,350 @@ const NoAbsenceRuleTable: React.FC<{ employeesByPosition: Record<string, number>
   );
 };
 
+// ວັນຫ້າມຂາດ by calendar date (asked for 26/12/2026) — New Year's Eve for the
+// whole place, say, or a big night for a few positions. Its own list of dates
+// (server/src/models/NoAbsenceDate.js), next to the weekday rule above: an
+// absence on one of them costs the tier set here — the heavier one when the
+// weekday rule applies too — and a day off is never touched.
+const NAD_SEVERITY_OPTIONS = [
+  { label: 'X2', value: 'X2' },
+  { label: 'X3', value: 'X3' },
+];
+const dmy = (key: string) => dayjs(key).format('DD/MM/YYYY');
+
+const NoAbsenceDateTable: React.FC<{ employeesByPosition: Record<string, number> }> = ({ employeesByPosition }) => {
+  const [showPast, setShowPast] = useState(false);
+  const todayKey = dayjs().format('YYYY-MM-DD');
+  const monthStartKey = dayjs().startOf('month').format('YYYY-MM-DD');
+
+  const { data, isLoading, refetch } = useList<NoAbsenceDate>({
+    resource: 'no-absence-dates',
+    pagination: { pageSize: 1000 },
+    sorters: [{ field: 'date', order: 'asc' }],
+  });
+  const allRules = data?.data ?? [];
+  const rules = useMemo(() => allRules.filter((r) => showPast || r.date >= monthStartKey), [allRules, showPast, monthStartKey]);
+  const pastCount = allRules.filter((r) => r.date < monthStartKey).length;
+
+  const { data: positionsData } = useList<Position>({
+    resource: 'positions',
+    pagination: { pageSize: 500 },
+    sorters: [{ field: 'name', order: 'asc' }],
+  });
+  const allPositions = positionsData?.data ?? [];
+  const positionName = useMemo(() => new Map(allPositions.map((p) => [p._id, p.name])), [allPositions]);
+  const totalStaff = Object.values(employeesByPosition).reduce((a, b) => a + b, 0);
+
+  const { selectProps: departmentSelect } = useSelect<Department>({
+    resource: 'departments',
+    optionLabel: 'name',
+    optionValue: '_id',
+    pagination: { pageSize: 200, mode: 'server' },
+  });
+
+  const { mutateAsync: createRule } = useCreate();
+  const { mutateAsync: updateRule } = useUpdate();
+  const { mutateAsync: deleteRule } = useDelete();
+  const invalidate = useInvalidate();
+  const { open: notify } = useNotification();
+  const { prompt: askAbsenceSeverity } = useAbsenceSeverityPromptContext();
+
+  const positionIdsOf = (r: Pick<NoAbsenceDate, 'positions'>) => (r.positions ?? []).map((p) => idOf(p)).filter((id): id is string => !!id);
+  // Absences already recorded on those dates keep their tier — ask whether to
+  // carry the change over to them (only dates already past can have any).
+  const askFor = (covered: { allPositions?: boolean; positions?: string[] }[], dates: string[], reason: string) => {
+    const everyone = covered.some((c) => c.allPositions);
+    const positions = [...new Set(covered.flatMap((c) => c.positions ?? []))];
+    const sorted = [...dates].sort();
+    askAbsenceSeverity(everyone ? {} : { positions }, { applyByDefault: true, reason, from: sorted[0], to: sorted[sorted.length - 1] });
+  };
+  const reload = () => {
+    invalidate({ resource: 'no-absence-dates', invalidates: ['list'] });
+    refetch();
+  };
+
+  const [editing, setEditing] = useState<NoAbsenceDate | 'new' | null>(null);
+  const [form] = Form.useForm();
+  const [deptFilter, setDeptFilter] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const scope = Form.useWatch('scope', form);
+  const pickedPositions = Form.useWatch('positions', form) as string[] | undefined;
+  const pickable = useMemo(
+    () => allPositions.filter((p) => !deptFilter || (p.departments ?? []).some((d) => idOf(d) === deptFilter)),
+    [allPositions, deptFilter]
+  );
+  // The department filter narrows the list; positions already picked stay
+  // listed so their tags keep their names.
+  const positionOptions = useMemo(() => {
+    const picked = new Set(pickedPositions ?? []);
+    const shown = new Set(pickable.map((p) => p._id));
+    return allPositions.filter((p) => shown.has(p._id) || picked.has(p._id)).map((p) => ({ value: p._id, label: p.name }));
+  }, [allPositions, pickable, pickedPositions]);
+
+  const openNew = () => {
+    form.resetFields();
+    form.setFieldsValue({ scope: 'all' });
+    setDeptFilter(undefined);
+    setEditing('new');
+  };
+  const openEdit = (r: NoAbsenceDate) => {
+    form.resetFields();
+    form.setFieldsValue({
+      date: dayjs(r.date),
+      severity: r.severity,
+      scope: r.allPositions ? 'all' : 'some',
+      positions: positionIdsOf(r),
+      note: r.note,
+    });
+    setDeptFilter(undefined);
+    setEditing(r);
+  };
+
+  const save = async () => {
+    // An incomplete form shows its own field errors — nothing to save.
+    const v = await form.validateFields().catch(() => null);
+    if (!v) return;
+    const body = {
+      severity: v.severity as 'X2' | 'X3',
+      allPositions: v.scope === 'all',
+      positions: v.scope === 'all' ? [] : (v.positions as string[]),
+      note: (v.note as string | undefined)?.trim() || '',
+    };
+    setSaving(true);
+    try {
+      if (editing === 'new') {
+        const dates = [...new Set((v.dates as Dayjs[]).map((d) => d.format('YYYY-MM-DD')))].sort();
+        const done: string[] = [];
+        for (const date of dates) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            await createRule({ resource: 'no-absence-dates', values: { ...body, date }, successNotification: false, invalidates: [] });
+            done.push(date);
+          } catch {
+            // refine already showed why
+          }
+        }
+        notify?.({
+          type: done.length === dates.length ? 'success' : 'error',
+          message: `ສ້າງວັນຫ້າມຂາດສຳເລັດ ${done.length}/${dates.length} ວັນທີ`,
+        });
+        if (done.length) askFor([body], done, `ສ້າງວັນຫ້າມຂາດວັນທີ ${done.map(dmy).join(', ')}`);
+      } else if (editing) {
+        const date = (v.date as Dayjs).format('YYYY-MM-DD');
+        await updateRule({ resource: 'no-absence-dates', id: editing._id, values: { ...body, date }, successNotification: false, invalidates: [] });
+        notify?.({ type: 'success', message: `ບັນທຶກວັນຫ້າມຂາດວັນທີ ${dmy(date)} ແລ້ວ` });
+        askFor([{ allPositions: editing.allPositions, positions: positionIdsOf(editing) }, body], [editing.date, date], `ວັນຫ້າມຂາດວັນທີ ${dmy(date)} ປ່ຽນແລ້ວ`);
+      }
+      setEditing(null);
+    } catch {
+      // refine already showed why
+    } finally {
+      setSaving(false);
+      reload();
+    }
+  };
+
+  const setSeverity = async (r: NoAbsenceDate, severity: 'X2' | 'X3') => {
+    try {
+      await updateRule({ resource: 'no-absence-dates', id: r._id, values: { severity }, successNotification: false, invalidates: [] });
+      notify?.({ type: 'success', message: `ບັນທຶກລະດັບຂອງວັນທີ ${dmy(r.date)} ແລ້ວ` });
+      askFor([{ allPositions: r.allPositions, positions: positionIdsOf(r) }], [r.date], `ລະດັບວັນຫ້າມຂາດວັນທີ ${dmy(r.date)} ປ່ຽນແລ້ວ`);
+    } finally {
+      reload();
+    }
+  };
+
+  const remove = async (r: NoAbsenceDate) => {
+    try {
+      await deleteRule({ resource: 'no-absence-dates', id: r._id, successNotification: false, invalidates: [] });
+      notify?.({ type: 'success', message: `ລຶບວັນຫ້າມຂາດວັນທີ ${dmy(r.date)} ແລ້ວ` });
+      askFor([{ allPositions: r.allPositions, positions: positionIdsOf(r) }], [r.date], `ວັນຫ້າມຂາດວັນທີ ${dmy(r.date)} ຖືກລຶບແລ້ວ`);
+    } finally {
+      reload();
+    }
+  };
+
+  return (
+    <div className="no-absence-dates">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 12, flexWrap: 'wrap' }}>
+        <Space>
+          <Switch className="nad-show-past" checked={showPast} onChange={setShowPast} size="small" />
+          <Typography.Text type="secondary">ສະແດງວັນທີກ່ອນເດືອນນີ້ ({pastCount})</Typography.Text>
+        </Space>
+        <Button className="nad-create" type="primary" icon={<PlusOutlined />} onClick={openNew}>
+          ສ້າງວັນຫ້າມຂາດຕາມວັນທີ
+        </Button>
+      </div>
+      <Table
+        dataSource={rules}
+        rowKey="_id"
+        loading={isLoading}
+        pagination={{ pageSize: 10 }}
+        size="small"
+        locale={{ emptyText: 'ຍັງບໍ່ມີວັນຫ້າມຂາດຕາມວັນທີ — ໃຊ້ປຸ່ມ "ສ້າງວັນຫ້າມຂາດຕາມວັນທີ" ຂ້າງເທິງ' }}
+      >
+        <Table.Column
+          title="ວັນທີ"
+          width={210}
+          render={(_, r: NoAbsenceDate) => (
+            <Space size={6}>
+              <span>
+                {dmy(r.date)} ({dayjs(r.date).format('dddd')})
+              </span>
+              {r.date < todayKey && <Tag>ຜ່ານມາແລ້ວ</Tag>}
+            </Space>
+          )}
+        />
+        <Table.Column
+          title="ໃຊ້ກັບ"
+          render={(_, r: NoAbsenceDate) => {
+            if (r.allPositions) return <Tag color="blue">ທຸກຕຳແໜ່ງ</Tag>;
+            const names = positionIdsOf(r).map((id) => positionName.get(id) ?? '—');
+            const shown = names.slice(0, 4);
+            return (
+              <Space size={[4, 4]} wrap>
+                {shown.map((n, i) => (
+                  <Tag key={`${n}-${i}`}>{n}</Tag>
+                ))}
+                {names.length > shown.length && (
+                  <Tooltip title={names.join(', ')}>
+                    <Tag>+{names.length - shown.length}</Tag>
+                  </Tooltip>
+                )}
+              </Space>
+            );
+          }}
+        />
+        <Table.Column
+          title="ຈຳນວນພະນັກງານ"
+          width={130}
+          render={(_, r: NoAbsenceDate) => (r.allPositions ? totalStaff : positionIdsOf(r).reduce((sum, id) => sum + (employeesByPosition[id] ?? 0), 0))}
+        />
+        <Table.Column
+          title="ລະດັບການຕັດເງິນ"
+          width={140}
+          render={(_, r: NoAbsenceDate) => (
+            <Select
+              className="nad-severity"
+              style={{ width: '100%' }}
+              options={NAD_SEVERITY_OPTIONS}
+              value={r.severity}
+              onChange={(v: 'X2' | 'X3') => setSeverity(r, v)}
+            />
+          )}
+        />
+        <Table.Column title="ໝາຍເຫດ" dataIndex="note" render={(v?: string) => v || <Typography.Text type="secondary">-</Typography.Text>} />
+        <Table.Column
+          title="ຈັດການ"
+          width={100}
+          align="center"
+          render={(_, r: NoAbsenceDate) => (
+            <Space size={4}>
+              <Button className="nad-edit" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)} />
+              <Popconfirm
+                title="ລຶບວັນຫ້າມຂາດນີ້?"
+                description={`ວັນທີ ${dmy(r.date)} ຈະບໍ່ເປັນວັນຫ້າມຂາດອີກ`}
+                okText="ລຶບ"
+                cancelText="ບໍ່"
+                onConfirm={() => remove(r)}
+              >
+                <Button className="nad-delete" danger size="small" icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </Space>
+          )}
+        />
+      </Table>
+      <Modal
+        className="nad-modal"
+        title={editing === 'new' ? 'ສ້າງວັນຫ້າມຂາດຕາມວັນທີ' : 'ແກ້ໄຂວັນຫ້າມຂາດຕາມວັນທີ'}
+        open={editing !== null}
+        onCancel={() => setEditing(null)}
+        onOk={save}
+        confirmLoading={saving}
+        okText="ບັນທຶກ"
+        cancelText="ຍົກເລີກ"
+        destroyOnClose
+      >
+        <Typography.Paragraph type="secondary">
+          ຖ້າຄົນທີ່ກົງກັບວັນຫ້າມຂາດນີ້ຂາດວຽກໃນວັນທີທີ່ເລືອກ ຈະຕັດເງິນຕາມລະດັບທີ່ຕັ້ງ — ຖ້າກົງກັບວັນຫ້າມຂາດເຈາະຈົງວັນຂ້າງເທິງນຳ ຈະໃຊ້ລະດັບທີ່ໜັກກວ່າ.
+          ບໍ່ມີຜົນຖ້າວັນນັ້ນເປັນວັນພັກຂອງເຂົາ
+        </Typography.Paragraph>
+        <Form form={form} layout="vertical" preserve={false}>
+          {editing === 'new' ? (
+            <Form.Item
+              name="dates"
+              label="ວັນທີ (ເລືອກໄດ້ຫຼາຍວັນ)"
+              rules={[{ required: true, type: 'array', min: 1, message: 'ກະລຸນາເລືອກວັນທີຢ່າງໜ້ອຍ 1 ວັນ' }]}
+            >
+              <DatePicker className="nad-dates" multiple format="DD/MM/YYYY" style={{ width: '100%' }} placeholder="ເລືອກວັນທີ" />
+            </Form.Item>
+          ) : (
+            <Form.Item name="date" label="ວັນທີ" rules={[{ required: true, message: 'ກະລຸນາເລືອກວັນທີ' }]}>
+              <DatePicker className="nad-date" format="DD/MM/YYYY" style={{ width: '100%' }} allowClear={false} />
+            </Form.Item>
+          )}
+          <Form.Item name="severity" label="ລະດັບການຕັດເງິນ" rules={[{ required: true, message: 'ກະລຸນາເລືອກລະດັບການຕັດເງິນ' }]}>
+            <Select className="nad-form-severity" placeholder="ເລືອກລະດັບ" options={NAD_SEVERITY_OPTIONS} />
+          </Form.Item>
+          <Form.Item name="scope" label="ໃຊ້ກັບ" initialValue="all">
+            <Radio.Group
+              className="nad-scope"
+              options={[
+                { label: 'ທຸກຕຳແໜ່ງ (ລວມຕຳແໜ່ງທີ່ສ້າງໃໝ່ພາຍຫຼັງ)', value: 'all' },
+                { label: 'ເລືອກຕຳແໜ່ງ', value: 'some' },
+              ]}
+            />
+          </Form.Item>
+          {scope === 'some' && (
+            <>
+              <Space style={{ marginBottom: 12, width: '100%' }} direction="vertical" size={4}>
+                <Typography.Text>ກອງຕາມພະແນກ (ບໍ່ບັງຄັບ)</Typography.Text>
+                <Select
+                  {...departmentSelect}
+                  allowClear
+                  style={{ width: '100%' }}
+                  placeholder="ທຸກພະແນກ"
+                  value={deptFilter}
+                  onChange={(v: any) => setDeptFilter(v)}
+                />
+              </Space>
+              <Form.Item
+                name="positions"
+                label={
+                  <Space>
+                    ຕຳແໜ່ງ
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        form.setFieldValue('positions', [...new Set([...((form.getFieldValue('positions') as string[]) ?? []), ...pickable.map((p) => p._id)])])
+                      }
+                    >
+                      ເລືອກທັງໝົດ ({pickable.length})
+                    </Button>
+                  </Space>
+                }
+                rules={[{ required: true, type: 'array', min: 1, message: 'ກະລຸນາເລືອກຕຳແໜ່ງຢ່າງໜ້ອຍ 1 ຕຳແໜ່ງ' }]}
+              >
+                <Select
+                  className="nad-positions"
+                  mode="multiple"
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="ເລືອກຕຳແໜ່ງ (ເລືອກໄດ້ຫຼາຍຕຳແໜ່ງ)"
+                  options={positionOptions}
+                />
+              </Form.Item>
+            </>
+          )}
+          <Form.Item name="note" label="ໝາຍເຫດ (ບໍ່ບັງຄັບ)">
+            <Input placeholder="ເຊັ່ນ ຄືນສົ່ງທ້າຍປີ" maxLength={120} />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </div>
+  );
+};
+
 // ມື້ທຳມະດາ — fully separate from NoAbsenceRuleTable above, on its own table
 // and its own "ຕັ້ງຄ່າ" flow, so a position can get this set regardless of
 // whether it already has ຂໍ້ຈຳກັດວັນພັກ (restrictedRestDays) or a specific-day
@@ -2108,10 +2453,19 @@ const NoAbsenceRuleContent: React.FC = () => {
       <EmployeeNoAbsenceRuleTable />
 
       <Typography.Title level={5} style={{ marginTop: 40 }}>
+        ວັນຫ້າມຂາດ (ຕາມວັນທີ)
+      </Typography.Title>
+      <Typography.Paragraph type="secondary">
+        ຕັ້ງເປັນວັນທີສະເພາະ ເຊັ່ນ 31/12/2026 — ຖ້າຄົນໃນຕຳແໜ່ງທີ່ເລືອກ (ຫຼື ທຸກຕຳແໜ່ງ) ຂາດວຽກໃນວັນທີນັ້ນ ຈະຕັດເງິນຕາມລະດັບທີ່ຕັ້ງ. ຖ້າວັນນັ້ນກົງກັບວັນຫ້າມຂາດເຈາະຈົງວັນຂ້າງເທິງນຳ
+        ຈະໃຊ້ລະດັບທີ່ໜັກກວ່າ — ແລະ ບໍ່ມີຜົນຖ້າວັນນັ້ນເປັນວັນພັກຂອງເຂົາ
+      </Typography.Paragraph>
+      <NoAbsenceDateTable employeesByPosition={employeesByPosition} />
+
+      <Typography.Title level={5} style={{ marginTop: 40 }}>
         ມື້ທຳມະດາ (ມື້ອື່ນໆ)
       </Typography.Title>
       <Typography.Paragraph type="secondary">
-        ລະດັບການຕັດເງິນສຳລັບມື້ທຳມະດາ (ບໍ່ແມ່ນມື້ຫ້າມຂາດເຈາະຈົງວັນຂ້າງເທິງ) — ຕັ້ງແຍກກັນໄດ້ຢ່າງອິດສະລະ ບໍ່ວ່າຕຳແໜ່ງນັ້ນຈະມີ ຂໍ້ຈຳກັດວັນພັກ
+        ລະດັບການຕັດເງິນສຳລັບມື້ທຳມະດາ (ບໍ່ແມ່ນວັນຫ້າມຂາດຂ້າງເທິງ) — ຕັ້ງແຍກກັນໄດ້ຢ່າງອິດສະລະ ບໍ່ວ່າຕຳແໜ່ງນັ້ນຈະມີ ຂໍ້ຈຳກັດວັນພັກ
         ຫຼື ວັນຫ້າມຂາດເຈາະຈົງວັນຂ້າງເທິງຢູ່ແລ້ວຫຼືບໍ່
       </Typography.Paragraph>
       <Typography.Title level={5} style={{ marginTop: 8 }}>

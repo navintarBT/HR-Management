@@ -21,6 +21,10 @@ type AfterChange = {
   // by default (those days were worked in the old position).
   applyByDefault: boolean;
   reason: string;
+  // The days the change can reach (YYYY-MM-DD) — a ວັນຫ້າມຂາດ by date only
+  // touches its own dates; otherwise the start of this month to today.
+  from?: string;
+  to?: string;
   onDone?: () => void;
 };
 type Request = (AfterChange | { mode: 'recalc' }) & { id: number };
@@ -36,8 +40,16 @@ export function useAbsenceSeverityPrompt() {
   const [request, setRequest] = useState<Request | null>(null);
 
   const prompt = async (scope: Scope, options: Omit<AfterChange, 'mode' | 'scope'>) => {
+    const todayKey = dayjs().format('YYYY-MM-DD');
+    const fromKey = options.from ?? dayjs().startOf('month').format('YYYY-MM-DD');
+    const toKey = options.to && options.to < todayKey ? options.to : todayKey;
+    // Only days still to come: nobody can have been absent on them yet.
+    if (fromKey > toKey) {
+      options.onDone?.();
+      return;
+    }
     try {
-      const changes = await fetchChanges(scope, dayjs().startOf('month').format('YYYY-MM-DD'), dayjs().format('YYYY-MM-DD'));
+      const changes = await fetchChanges(scope, fromKey, toKey);
       if (!changes.length) {
         options.onDone?.();
         return;
@@ -87,8 +99,9 @@ export function AbsenceSeverityRecalcButton() {
 
 function AbsenceSeverityModal({ request, onClose }: { request: Request; onClose: () => void }) {
   const isRecalc = request.mode === 'recalc';
-  const [from, setFrom] = useState<Dayjs>(() => dayjs().startOf('month'));
+  const [from, setFrom] = useState<Dayjs>(() => (request.mode === 'afterChange' && request.from ? dayjs(request.from) : dayjs().startOf('month')));
   const [to, setTo] = useState<Dayjs>(() => dayjs());
+  const changeEnd = request.mode === 'afterChange' && request.to && dayjs(request.to).isBefore(dayjs(), 'day') ? dayjs(request.to) : dayjs();
   const [positionIds, setPositionIds] = useState<string[]>([]);
   const [changes, setChanges] = useState<AbsenceSeverityChange[]>([]);
   const [loading, setLoading] = useState(true);
@@ -105,7 +118,7 @@ function AbsenceSeverityModal({ request, onClose }: { request: Request; onClose:
   const scope: Scope = isRecalc ? { positions: positionIds } : request.scope;
   const scopeKey = JSON.stringify(scope);
   const fromKey = from.format('YYYY-MM-DD');
-  const toKey = (isRecalc ? to : dayjs()).format('YYYY-MM-DD');
+  const toKey = (isRecalc ? to : changeEnd).format('YYYY-MM-DD');
 
   useEffect(() => {
     let cancelled = false;

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { List, useSelect } from '@refinedev/antd';
 import { useList, useCreate, useCustom, useCustomMutation } from '@refinedev/core';
@@ -14,6 +14,7 @@ import {
   FileExcelOutlined,
   CommentOutlined,
   FileSearchOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import type { AttendanceDaily, Employee, Shift, Leave, Overtime, Department, Position, PayrollComment, RestDayScheduleRow } from '../../types';
@@ -25,6 +26,7 @@ import { regularShiftHours } from '../../utils/shiftHistory';
 import { followsIrregularRule } from '../../utils/substituteRule';
 import { annualLeaveQuota } from '../../utils/leaveQuota';
 import { leaveDayKinds } from '../../utils/leaveDays';
+import { severityUnderRules, useNoAbsenceDates } from '../../utils/absenceRules';
 import { DayDetailModal, type DayFacts } from './DayDetailModal';
 import { downloadCsv, downloadXlsx, type SheetSpec } from '../../utils/exportSheet';
 import {
@@ -103,6 +105,8 @@ interface ReturnPoint {
   department?: string;
   position?: string;
   person?: string;
+  staff?: StaffFilter;
+  search?: string;
   employeeId: string;
   column: string;
 }
@@ -117,6 +121,16 @@ function readReturn(): ReturnPoint | null {
 }
 
 const LAO_WEEKDAYS = ['ອາທິດ', 'ຈັນ', 'ອັງຄານ', 'ພຸດ', 'ພະຫັດ', 'ສຸກ', 'ເສົາ'];
+
+// ກອງຕາມສະຖານະ (asked for 26/12/2026): those still working, those who left
+// (ລາອອກ), or those who left within the dates shown — the ones whose last pay
+// is worked out from this period. Blank: everyone, as before.
+type StaffFilter = 'active' | 'resigned' | 'resignedInRange';
+const STAFF_FILTER_OPTIONS: { value: StaffFilter; label: string }[] = [
+  { value: 'active', label: 'ພະນັກງານປັດຈຸບັນ' },
+  { value: 'resigned', label: 'ຄົນອອກວຽກ (ທັງໝົດ)' },
+  { value: 'resignedInRange', label: 'ຄົນອອກວຽກໃນຊ່ວງວັນທີນີ້' },
+];
 const LEAVE_TYPE_TEXT: Record<string, string> = { vacation: 'ລາພັກຜ່ອນ', sick: 'ລາເຈັບປ່ວຍ', personal: 'ລາກິດສ່ວນຕົວ' };
 
 function idOf(value: unknown) {
@@ -395,10 +409,26 @@ const PayrollSummaryGrid: React.FC = () => {
     sorters: [{ field: 'employeeCode', order: 'asc' }],
   });
   const allEmployees = employeesData?.data ?? [];
+  const noAbsenceDates = useNoAbsenceDates(rangeStartKey, rangeEndKey);
 
   const [departmentFilter, setDepartmentFilter] = useState<string | undefined>(returning?.department);
   const [positionFilter, setPositionFilter] = useState<string | undefined>(returning?.position);
   const [personFilter, setPersonFilter] = useState<string | undefined>(returning?.person);
+  const [staffFilter, setStaffFilter] = useState<StaffFilter | undefined>(returning?.staff);
+  // ຄົ້ນຫາລະຫັດ ຫຼື ຊື່ (asked for 26/12/2026): part of a code or a name, every
+  // match shown — next to ກອງຕາມບຸກຄົນ, which picks exactly one person.
+  const [nameSearch, setNameSearch] = useState(returning?.search ?? '');
+  const searchText = useDeferredValue(nameSearch).trim().toLowerCase();
+  const searchMatches = (e: Employee) =>
+    !searchText || `${e.firstName ?? ''} ${e.lastName ?? ''}`.toLowerCase().includes(searchText) || (e.employeeCode ?? '').toLowerCase().includes(searchText);
+  const staffMatches = (e: Employee) => {
+    if (!staffFilter) return true;
+    if (staffFilter === 'active') return e.status !== 'resigned';
+    if (e.status !== 'resigned') return false;
+    if (staffFilter === 'resigned') return true;
+    const left = e.terminationDate ? dayjs(e.terminationDate).format('YYYY-MM-DD') : null;
+    return !!left && left >= rangeStartKey && left <= rangeEndKey;
+  };
 
   const { selectProps: departmentSelect, query: departmentQuery } = useSelect<Department>({
     resource: 'departments',
@@ -427,9 +457,12 @@ const PayrollSummaryGrid: React.FC = () => {
         if (departmentFilter && idOf(e.department) !== departmentFilter) return false;
         if (positionFilter && idOf(e.position) !== positionFilter) return false;
         if (personFilter && e._id !== personFilter) return false;
+        if (!staffMatches(e)) return false;
+        if (!searchMatches(e)) return false;
         return true;
       }),
-    [allEmployees, departmentFilter, positionFilter, personFilter]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allEmployees, departmentFilter, positionFilter, personFilter, staffFilter, searchText, rangeStartKey, rangeEndKey]
   );
 
   // Options narrow along with department/position so a person can't be picked
@@ -437,9 +470,10 @@ const PayrollSummaryGrid: React.FC = () => {
   const personOptions = useMemo(
     () =>
       allEmployees
-        .filter((e) => (!departmentFilter || idOf(e.department) === departmentFilter) && (!positionFilter || idOf(e.position) === positionFilter))
+        .filter((e) => (!departmentFilter || idOf(e.department) === departmentFilter) && (!positionFilter || idOf(e.position) === positionFilter) && staffMatches(e))
         .map((e) => ({ label: `${e.employeeCode ?? ''} ${e.firstName ?? ''} ${e.lastName ?? ''}`.trim(), value: e._id })),
-    [allEmployees, departmentFilter, positionFilter]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allEmployees, departmentFilter, positionFilter, staffFilter, rangeStartKey, rangeEndKey]
   );
 
   const selectedDepartment = allDepartments.find((d) => d._id === departmentFilter);
@@ -461,8 +495,10 @@ const PayrollSummaryGrid: React.FC = () => {
       if (selectedPosition) base += selectedPosition.name;
       if (selectedPerson) base += `${selectedPerson.firstName ?? ''} ${selectedPerson.lastName ?? ''}`;
     }
-    return `${base} ${periodLabel}`;
-  }, [selectedDepartment, selectedPosition, selectedPerson, periodLabel]);
+    const staffLabel = STAFF_FILTER_OPTIONS.find((o) => o.value === staffFilter)?.label;
+    const searched = nameSearch.trim();
+    return `${base}${staffLabel ? ` (${staffLabel})` : ''}${searched ? ` (ຄົ້ນຫາ "${searched}")` : ''} ${periodLabel}`;
+  }, [selectedDepartment, selectedPosition, selectedPerson, staffFilter, nameSearch, periodLabel]);
 
   // Splits whatever width is left (after the fixed columns) evenly across
   // however many days are in range, so the printed table always spans
@@ -742,21 +778,15 @@ const PayrollSummaryGrid: React.FC = () => {
   // today's rules and position, as this used to, let a rule change or a
   // position move rewrite months already paid. The live rule below is only a
   // fallback for an absence not locked yet.
-  const noAbsenceSeverityFor = (emp: Employee, dateKey: string, dow: number): 'X2' | 'X3' | null => {
+  const noAbsenceSeverityFor = (emp: Employee, dateKey: string, _dow: number): 'X2' | 'X3' | null => {
     const overQuota = overQuotaSeverity.get(`${emp._id}_${dateKey}`);
     if (overQuota !== undefined) return overQuota;
     const absence = absentSet.get(`${emp._id}_${dateKey}`);
     if (absence?.absenceSeveritySetAt) return absence.absenceSeverity ?? null;
-    const position = emp.position && typeof emp.position === 'object' ? emp.position : undefined;
-    // The employee's own override (ຕັ້ງຄ່າສະເພາະລາຍບຸກຄົນ) fully replaces the
-    // position's when set — same precedence as the server's mergeRestDayRule.
-    const noAbsenceDays = emp.noAbsenceDays?.length ? emp.noAbsenceDays : position?.noAbsenceDays ?? [];
-    const noAbsenceSeverity = emp.noAbsenceSeverity ?? position?.noAbsenceSeverity;
-    if (noAbsenceDays.includes(dow) && noAbsenceSeverity) return noAbsenceSeverity;
-    // Otherwise whatever's configured for an ordinary (non-listed) day — same
-    // precedence/fallback as attendance/logs.tsx's absentSeverity, so this
-    // page and ປະຫວັດການສະແກນ always agree on the tier.
-    return emp.ordinaryAbsenceSeverity ?? position?.ordinaryAbsenceSeverity ?? null;
+    // ວັນຫ້າມຂາດ by date or weekday (the heavier), else ມື້ທຳມະດາ — the same
+    // reading as attendance/logs.tsx's absentSeverity (utils/absenceRules.ts),
+    // so this page and ປະຫວັດການສະແກນ always agree on the tier.
+    return severityUnderRules(emp, dateKey, noAbsenceDates);
   };
 
   // What a worked day's lateness was charged — locked on the day's record when
@@ -950,7 +980,7 @@ const PayrollSummaryGrid: React.FC = () => {
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allEmployees, days, scheduledSet, restSet, swappedSet, absentSet, dailyByKey, recentDailySet, yesterdayKey, scannedBeforeHireSet, substituteDaySet, restRowsByEmployee, todayKey, leaves, leaveKindsById, overtimeByEmployee, rangeStartKey, rangeEndKey]);
+  }, [allEmployees, days, scheduledSet, restSet, swappedSet, absentSet, dailyByKey, recentDailySet, yesterdayKey, scannedBeforeHireSet, substituteDaySet, restRowsByEmployee, todayKey, leaves, leaveKindsById, overtimeByEmployee, noAbsenceDates, rangeStartKey, rangeEndKey]);
   const rows = useMemo(() => {
     const shown = new Set(employees.map((e) => e._id));
     return allRows.filter((r) => shown.has(r.employee._id));
@@ -1182,6 +1212,8 @@ const PayrollSummaryGrid: React.FC = () => {
         department: departmentFilter,
         position: positionFilter,
         person: personFilter,
+        staff: staffFilter,
+        search: nameSearch.trim() || undefined,
         employeeId: facts.employee._id,
         column: dayCommentColumn(facts.dateKey),
       };
@@ -1374,6 +1406,15 @@ const PayrollSummaryGrid: React.FC = () => {
               format="DD/MM/YYYY"
               allowClear={false}
             />
+            <Input
+              className="payroll-search"
+              allowClear
+              prefix={<SearchOutlined />}
+              placeholder="ຄົ້ນຫາລະຫັດ ຫຼື ຊື່ພະນັກງານ"
+              value={nameSearch}
+              onChange={(e) => setNameSearch(e.target.value)}
+              style={{ width: 220 }}
+            />
             <Select
               {...departmentSelect}
               placeholder="ກອງຕາມພະແນກ"
@@ -1408,6 +1449,24 @@ const PayrollSummaryGrid: React.FC = () => {
               style={{ width: 200 }}
               value={personFilter}
               onChange={(v: any) => setPersonFilter(v)}
+            />
+            <Select
+              className="payroll-staff-filter"
+              options={STAFF_FILTER_OPTIONS}
+              placeholder="ກອງຕາມສະຖານະ"
+              allowClear
+              style={{ width: 210 }}
+              value={staffFilter}
+              onChange={(v: StaffFilter | undefined) => {
+                setStaffFilter(v);
+                const picked = allEmployees.find((e) => e._id === personFilter);
+                if (v && picked) {
+                  const left = picked.terminationDate ? dayjs(picked.terminationDate).format('YYYY-MM-DD') : null;
+                  const fits =
+                    v === 'active' ? picked.status !== 'resigned' : picked.status === 'resigned' && (v === 'resigned' || (!!left && left >= rangeStartKey && left <= rangeEndKey));
+                  if (!fits) setPersonFilter(undefined);
+                }
+              }}
             />
             <Button icon={<PrinterOutlined />} onClick={handlePrintClick}>
               ພິມ

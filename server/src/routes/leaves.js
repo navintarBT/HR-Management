@@ -4,7 +4,7 @@ const Leave = require('../models/Leave');
 const Employee = require('../models/Employee');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { refreshLeaveDay, toDateKey } = require('../utils/attendanceProcessor');
-const { getAnniversary, computeDeductionFields, recomputeLeavesAfterQuotaChange } = require('../utils/leaveDeduction');
+const { getAnniversary, billableKeysOf, computeDeductionFields, recomputeLeavesAfterQuotaChange } = require('../utils/leaveDeduction');
 
 const router = express.Router();
 
@@ -207,7 +207,7 @@ router.post('/', authenticate, async (req, res, next) => {
       Object.assign(
         afterPayload,
         await computeDeductionFields(employee, afterPayload.startDate, afterPayload.endDate, true, afterPayload.deductAmount, {
-          alsoUsedBefore: beforePayload.billableDays,
+          alsoUsedKeys: billableKeysOf(beforePayload),
         })
       );
 
@@ -287,7 +287,7 @@ async function applyDateChange(item, sibling, nextPayload, employee) {
     await computeDeductionFields(employee, split.after.startDate, split.after.endDate, true, nextPayload.deductAmount, {
       ...quota,
       // The 'before' half isn't saved yet; it counts as used once approved.
-      alsoUsedBefore: item.status === 'approved' ? nextPayload.billableDays : 0,
+      alsoUsedKeys: item.status === 'approved' ? billableKeysOf(nextPayload) : [],
     })
   );
   return Leave.create(afterPayload);
